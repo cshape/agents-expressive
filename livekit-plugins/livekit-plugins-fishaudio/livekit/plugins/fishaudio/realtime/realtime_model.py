@@ -75,6 +75,8 @@ class RealtimeModel(openai.realtime.RealtimeModel):
         voice: NotGivenOr[str] = NOT_GIVEN,
         language: NotGivenOr[str] = NOT_GIVEN,
         clock: RealtimeClock = "wall",
+        modalities: NotGivenOr[list[Literal["text", "audio"]]] = NOT_GIVEN,
+        thinking: NotGivenOr[bool] = NOT_GIVEN,
         input_transcription: bool = True,
         turn_detection: NotGivenOr[SemanticVad | None] = NOT_GIVEN,
         api_key: str | None = None,
@@ -96,6 +98,12 @@ class RealtimeModel(openai.realtime.RealtimeModel):
             clock (RealtimeClock): What paces the reply audio. "wall" follows the wall clock.
                 "input" follows the caller's audio, so it needs audio pushed without pauses.
                 Defaults to "wall".
+            modalities (list[Literal["text", "audio"]] | NotGiven): What the model answers
+                in. ["text"] makes it answer in text only, to be spoken by the session's
+                own TTS. Defaults to audio with its transcript.
+            thinking (bool | NotGiven): Whether the model thinks before it answers. False
+                makes it answer sooner, with less reasoning behind the answer. Uses the
+                server's default when not given.
             input_transcription (bool): Whether to transcribe the user's speech. Defaults to
                 True.
             turn_detection (SemanticVad | None | NotGiven): How the user's turns end. The
@@ -138,6 +146,9 @@ class RealtimeModel(openai.realtime.RealtimeModel):
         )
         # only says whether transcripts are on; the server picks the model
         transcription = AudioTranscription() if input_transcription else None
+        resolved_modalities: list[Literal["text", "audio"]] = ["audio", "text"]
+        if is_given(modalities):
+            resolved_modalities = modalities
         resolved_turn_detection: SemanticVad | None = SemanticVad(type="semantic_vad")
         if is_given(turn_detection):
             resolved_turn_detection = turn_detection
@@ -147,7 +158,7 @@ class RealtimeModel(openai.realtime.RealtimeModel):
             model=model,
             voice=resolved_voice,
             api_key=api_key,
-            modalities=["audio", "text"],
+            modalities=resolved_modalities,
             input_audio_transcription=transcription,
             turn_detection=resolved_turn_detection,
             http_session=http_session,
@@ -162,6 +173,7 @@ class RealtimeModel(openai.realtime.RealtimeModel):
             LanguageCode(language) if is_given(language) else NOT_GIVEN
         )
         self._clock: RealtimeClock = clock
+        self._thinking = thinking
         # the server continues the reply once it has the tool results
         self._capabilities.auto_tool_reply_generation = True
         # tool_choice is ignored by the server
@@ -262,6 +274,8 @@ class RealtimeSession(openai.realtime.RealtimeSession):
             wire["instructions"] = given["instructions"]
         if "tools" in given:
             wire["tools"] = given["tools"]
+        if "output_modalities" in given:
+            wire["output_modalities"] = given["output_modalities"]
 
         audio = given.get("audio")
         if audio:
@@ -290,6 +304,9 @@ class RealtimeSession(openai.realtime.RealtimeSession):
         language = self._fish_model._language
         if is_given(language):
             fish["language"] = language
+        thinking = self._fish_model._thinking
+        if is_given(thinking):
+            fish["thinking"] = thinking
         wire["fish"] = fish
         return {"type": "session.update", "event_id": event_id, "session": wire}
 

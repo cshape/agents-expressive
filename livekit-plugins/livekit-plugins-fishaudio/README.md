@@ -95,3 +95,12 @@ session = AgentSession(
 ```
 
 No `stt`, `llm`, `tts`, `vad` or turn detector is needed. Instructions and tools work as with any realtime model. Pass `voice` to use a Fish Audio voice ID. Pass `language` with a BCP-47 tag, such as `"ja"` or `"es-MX"`, to set the language the model replies in. Left out, the model chooses, and tends to reply in the language of its instructions.
+
+Pass `thinking=False` to have the model answer without thinking first. To speak the replies with a TTS of your own, ask the model for text:
+
+```python
+session = AgentSession(
+    llm=fishaudio.realtime.RealtimeModel(modalities=["text"]),
+    tts=fishaudio.TTS(),
+)
+```

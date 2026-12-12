@@ -170,6 +170,7 @@ async def test_session_update_carries_the_fish_settings(open_session: Any) -> No
     assert first["type"] == "session.update"
     assert first["session"] == {
         "type": "realtime",
+        "output_modalities": ["audio"],
         "audio": {
             "input": {
                 "format": {"type": "audio/pcm", "rate": 24000},
@@ -209,6 +210,27 @@ async def test_language_is_sent_as_a_bcp47_tag(open_session: Any, given: str, se
     first = _queued(session)[0]
 
     assert first["session"]["fish"]["language"] == sent
+
+
+async def test_text_only_session_asks_for_text(open_session: Any) -> None:
+    session = open_session(modalities=["text"])
+
+    first = _queued(session)[0]
+
+    assert first["session"]["output_modalities"] == ["text"]
+    # the session speaks the text with its own TTS
+    assert session.capabilities.audio_output is False
+
+
+async def test_thinking_is_sent_only_when_set(open_session: Any) -> None:
+    default_session = open_session()
+    quick_session = open_session(thinking=False)
+
+    default_first = _queued(default_session)[0]
+    quick_first = _queued(quick_session)[0]
+
+    assert "thinking" not in default_first["session"]["fish"]
+    assert quick_first["session"]["fish"] == {"clock": "wall", "thinking": False}
 
 
 async def test_session_without_turn_detection_tells_the_server(open_session: Any) -> None:
