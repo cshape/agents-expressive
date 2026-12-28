@@ -245,6 +245,19 @@ async def test_user_who_answers_as_the_echo_ends_is_heard_from_the_start():
     assert abs(level_db(heard, 3.1, 3.3) - level_db(user, 3.1, 3.3)) < 3
 
 
+async def test_last_samples_of_an_echo_do_not_stop_the_user_audio():
+    """An echo can be late by a part of a millisecond, and end a few samples into a window."""
+    agent = make_speech(0.9, seed=1)
+    # cut off by an interruption
+    agent[int(0.5 * SAMPLE_RATE) :] = 0
+    delay_samples = int(0.400875 * SAMPLE_RATE)
+    echo = np.concatenate([np.zeros(delay_samples), agent])[: int(1.3 * SAMPLE_RATE)] * 0.6
+
+    heard = await run_call(agent, echo)
+
+    assert len(heard) == len(echo)
+
+
 async def test_echo_of_the_next_reply_is_removed_after_the_user_talked_over_the_first():
     """Talking over the greeting hides its echo, and must not make the line pass for clean."""
     agent = make_speech(7.0, seed=1)

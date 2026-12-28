@@ -478,7 +478,8 @@ class _EchoDetector:
         if match is None:
             # a silent user does not make the line clean: they may be muted, and echo later
             return
-        likeness, delay_ms = match
+        likeness, delay_samples = match
+        delay_ms = delay_samples * 1000 // _MATCH_RATE
         if likeness >= _ECHO_LIKENESS:
             self._recent_delays_ms.append(delay_ms)
             self._update_delay()
@@ -541,12 +542,12 @@ class _ResidualEchoGate:
         match = _find_voice(self._voice[held_from:held_until], self._mic)
         if match is None:
             return False
-        likeness, trail_ms = match
+        likeness, trail_samples = match
         if likeness < _GATE_LIKENESS:
             return False
 
         # the part of the voice that the user's audio matched
-        matched_until = held_until - _match_samples(trail_ms)
+        matched_until = held_until - trail_samples
         matched = self._voice[matched_until - len(self._mic) : matched_until]
         echo_gain = _rms(self._mic) / _rms(matched)
         last_echo = echo_gain * _rms(matched[-_match_samples(_GATE_LAST_MS + _GATE_BLUR_MS) :])
@@ -560,7 +561,7 @@ def _find_voice(voice: np.ndarray, mic: np.ndarray) -> tuple[float, int] | None:
     Both end now, and ``voice`` starts earlier.
 
     Returns:
-        How alike the two are, from 0 to 1, and how many milliseconds later ``mic`` has it.
+        How alike the two are, from 0 to 1, and how many samples later ``mic`` has it.
         None if either is silent.
     """
     mic = mic - mic.mean()
@@ -583,8 +584,7 @@ def _find_voice(voice: np.ndarray, mic: np.ndarray) -> tuple[float, int] | None:
     likeness[voiced] = correlation[voiced] / np.sqrt(voice_energy[voiced] * mic_energy)
 
     best = int(np.argmax(likeness))
-    delay_samples = len(voice) - len(mic) - best
-    return float(likeness[best]), delay_samples * 1000 // _MATCH_RATE
+    return float(likeness[best]), len(voice) - len(mic) - best
 
 
 def _resample(samples: bytearray, from_rate: int, to_rate: int) -> bytearray:
