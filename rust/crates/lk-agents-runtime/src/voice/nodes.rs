@@ -923,6 +923,10 @@ impl Stt for Node<dyn Stt> {
         self.below.push_conversation_item(role, text);
     }
 
+    fn agent_speaking(&self, speaking: bool) {
+        self.below.agent_speaking(speaking);
+    }
+
     /// `stt_node` is a stream; a batch recognition is the provider's.
     fn recognize(
         &self,

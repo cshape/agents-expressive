@@ -70,6 +70,10 @@ class FallbackAdapter(_facades.FallbackAdapter[TEvent]):
         for stt in self._members:
             stt._push_conversation_item(role, text)
 
+    def _update_agent_speaking(self, speaking: bool) -> None:
+        for stt in self._members:
+            stt._update_agent_speaking(speaking)
+
     async def _recognize_impl(
         self,
         buffer: list[rtc.AudioFrame] | rtc.AudioFrame,
@@ -106,6 +110,9 @@ class StreamAdapter(_facades.StreamAdapter):
 
     def _push_conversation_item(self, role: str, text: str) -> None:
         self._stt._push_conversation_item(role, text)
+
+    def _update_agent_speaking(self, speaking: bool) -> None:
+        self._stt._update_agent_speaking(speaking)
 
     async def _recognize_impl(
         self,

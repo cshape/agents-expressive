@@ -100,6 +100,19 @@ class STT(
             text: What was said.
         """
 
+    def _update_agent_speaking(self, speaking: bool) -> None:
+        """Hear whether the agent is speaking, so an acknowledgement such as "mm-hm" over it
+        doesn't end the user's turn. Providers that decide the end of the turn override it.
+
+        The session calls it on each change while its turn detection is ``"stt"``. The agent
+        counts as speaking from the moment a reply may play: while it plays, a pause included,
+        and while its audio is waited for, up to 2 seconds. It is silent once the reply ends or
+        is interrupted.
+
+        Args:
+            speaking: Whether the agent is speaking from now on.
+        """
+
     @abstractmethod
     async def _recognize_impl(
         self,
@@ -187,6 +200,9 @@ class STT(
 
     def _core_push_conversation_item(self, role: str, text: str) -> None:
         self._push_conversation_item(role, text)
+
+    def _core_agent_speaking(self, speaking: bool) -> None:
+        self._update_agent_speaking(speaking)
 
     def _core_failed(self, error: Exception, recoverable: bool) -> None:
         self._emit_error(error, recoverable)

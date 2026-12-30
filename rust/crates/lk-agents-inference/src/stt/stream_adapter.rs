@@ -162,6 +162,10 @@ impl Stt for StreamAdapter {
         self.stt.push_conversation_item(role, text);
     }
 
+    fn agent_speaking(&self, speaking: bool) {
+        self.stt.agent_speaking(speaking);
+    }
+
     /// Each utterance's recognition is retried on its own.
     fn retries_itself(&self) -> bool {
         true

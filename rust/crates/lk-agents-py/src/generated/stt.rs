@@ -1248,6 +1248,30 @@ impl ::lk_agents_abi::Stt for SttProxy {
         );
     }
 
+    fn agent_speaking(&self, speaking: bool) {
+        if self.host.gone() {
+            return;
+        }
+        let host = ::std::clone::Clone::clone(&self.host);
+        let speaking_arg = speaking;
+        ::lk_agents_runtime::host::notify(
+            &self.notifier,
+            "Stt._core_agent_speaking",
+            &crate::py_calls::calling_context(&self.context),
+            &[],
+            false,
+            ::std::boxed::Box::new(move |py| {
+                let args: [::pyo3::Bound<'_, ::pyo3::PyAny>; 1] =
+                    [::pyo3::IntoPyObjectExt::into_bound_py_any(speaking_arg, py)?];
+                Ok((
+                    host.bind(py)?.getattr("_core_agent_speaking")?,
+                    ::pyo3::types::PyTuple::new(py, args)?,
+                    None,
+                ))
+            }),
+        );
+    }
+
     fn failed(&self, error: ::lk_agents_abi::errors::ProviderError, recoverable: bool) {
         if self.host.gone() {
             return;

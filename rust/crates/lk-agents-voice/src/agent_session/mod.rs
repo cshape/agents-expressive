@@ -112,6 +112,8 @@ pub(crate) struct VoiceSessionState {
     pub(crate) local_inputs: machine::activity::local_input::LocalInputs,
     /// `start_user_turn()`'s turn; it outlives a handoff.
     pub(crate) user_turns: machine::activity::user_turn::UserTurns,
+    /// What the STT that ends the user's turns was told about the agent's speech.
+    pub(crate) agent_speaking: machine::activity::agent_speaking::AgentSpeaking,
 }
 
 /// What the builder hands the session besides its options: the providers, the opening agent and
@@ -204,6 +206,7 @@ impl VoiceSessionState {
             experts: Default::default(),
             local_inputs: Default::default(),
             user_turns: Default::default(),
+            agent_speaking: Default::default(),
         }
     }
 

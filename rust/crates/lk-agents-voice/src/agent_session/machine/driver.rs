@@ -598,6 +598,7 @@ impl VoiceDriver {
         self.settle_internal();
         self.activity.finish_step();
         self.publish_gate();
+        self.publish_agent_speaking(now);
         self.take_outbox()
     }
 
@@ -752,6 +753,8 @@ impl VoiceDriver {
                 Timer::PartitionRelease(speech) => self.partition_release_due(speech),
                 Timer::HeardSpeechDue(speech) => self.heard_speech_due(speech),
                 Timer::ExpertFollowUp => self.expert_follow_up_window_closed(now),
+                // Read again at the cycle's end.
+                Timer::AgentSpeakingWait => {}
                 Timer::EotPredictionTimeout
                 | Timer::EndpointingDelay
                 | Timer::TranscriptionTimeout

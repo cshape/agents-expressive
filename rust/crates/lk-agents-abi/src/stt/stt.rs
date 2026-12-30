@@ -168,6 +168,17 @@ pub trait Stt: Send + Sync {
     #[host(notify, name = "_core_push_conversation_item")]
     fn push_conversation_item(&self, _role: &str, _text: &str) {}
 
+    /// Whether the agent is speaking, for a provider that decides the end of the user's turn and
+    /// tells an acknowledgement over the agent from a turn. Called on each change while the
+    /// session's turn detection is ``"stt"``: from a reply's authorization while it plays or is
+    /// waited for (up to 2 seconds), a pause included, until it ends or is interrupted.
+    ///
+    /// Args:
+    /// - speaking: Whether the agent is speaking from now on.
+    // The default drops it; an adapter forwards it.
+    #[host(notify, name = "_core_agent_speaking")]
+    fn agent_speaking(&self, _speaking: bool) {}
+
     // The framework's report of a failed attempt of a call it retries: the provider's `error`
     // event, `recoverable` while the call is retried. A wrapper forwards it.
     #[host(notify, name = "_core_failed")]

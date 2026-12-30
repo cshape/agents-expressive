@@ -67,6 +67,7 @@ fn effect_observation(effect: &VoiceEffect) -> Option<Step> {
         | VoiceEffect::SessionView(_)
         | VoiceEffect::Closing
         | VoiceEffect::SttConversationItem { .. }
+        | VoiceEffect::SttAgentSpeaking { .. }
         | VoiceEffect::StartSpeech { .. }
         | VoiceEffect::PushKeyterms { .. }
         | VoiceEffect::RequestKeyterms { .. }

@@ -290,6 +290,11 @@ impl VoiceRuntime {
                     stt.push_conversation_item(&role, &text);
                 }
             }
+            E::SttAgentSpeaking { stt, speaking } => {
+                if let Some(stt) = self.shared.resources.stt(stt) {
+                    stt.agent_speaking(speaking);
+                }
+            }
             E::StartSpeech { speech, context, llm, tts, history, span } => {
                 self.start_speech(speech, *context, (llm, tts), history, span)
             }

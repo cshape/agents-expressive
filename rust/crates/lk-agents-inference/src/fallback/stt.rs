@@ -633,6 +633,13 @@ impl Stt for FallbackStt {
         }
     }
 
+    /// Every member, as conversation items: the one that takes over hears it already.
+    fn agent_speaking(&self, speaking: bool) {
+        for entry in self.chain.entries() {
+            entry.inner().agent_speaking(speaking);
+        }
+    }
+
     fn capabilities(&self) -> SttCapabilities {
         self.capabilities
     }

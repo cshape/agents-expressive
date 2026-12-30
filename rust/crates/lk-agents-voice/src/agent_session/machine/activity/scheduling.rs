@@ -957,6 +957,7 @@ impl VoiceDriver {
         if let Some(turn) = self.activity.speech_scheduler.agent_turn(candidate) {
             turn.authorized(now);
         }
+        self.agent_speaking_authorized(now, candidate);
         // Whoever was paused has lost the floor to this speech, or is this speech: either way the
         // sink plays again. A pause left on a speech that ended under it would hold every later
         // speech's audio until the close.

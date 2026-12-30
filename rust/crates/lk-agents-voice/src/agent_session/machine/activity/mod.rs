@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) mod agent_speaking;
 pub(crate) mod drain;
 mod exact;
 mod experts;

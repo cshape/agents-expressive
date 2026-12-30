@@ -126,6 +126,11 @@ pub enum VoiceEffect {
         role: String,
         text: String,
     },
+    /// The STT that ends the user's turns hears whether the agent is speaking, on each change.
+    SttAgentSpeaking {
+        stt: ResourceId,
+        speaking: bool,
+    },
     StartSpeech {
         speech: SpeechId,
         context: Box<crate::generation::ReplyContext>,
@@ -299,6 +304,8 @@ pub enum Timer {
     HeardSpeechDue(SpeechId),
     /// An answered expert task sent nothing yet: past it, other tasks' questions go ahead.
     ExpertFollowUp,
+    /// A reply's audio was waited for too long: the STT hears that the agent is silent.
+    AgentSpeakingWait,
 }
 
 /// The journal's record of a call on a provider (`InputStep::ProviderCalled`).
