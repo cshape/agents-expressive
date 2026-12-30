@@ -14463,8 +14463,9 @@ pub mod realtime_options {
             "xai" => Ok(::lk_agents_abi::llm::realtime::RealtimeProvider::Xai),
             "inference" => Ok(::lk_agents_abi::llm::realtime::RealtimeProvider::Inference),
             "voice_live" => Ok(::lk_agents_abi::llm::realtime::RealtimeProvider::VoiceLive),
+            "fishaudio" => Ok(::lk_agents_abi::llm::realtime::RealtimeProvider::FishAudio),
             other => Err(::pyo3::exceptions::PyValueError::new_err(format!(
-                "RealtimeProvider: {other:?} is not one of 'openai', 'xai', 'inference', 'voice_live'"
+                "RealtimeProvider: {other:?} is not one of 'openai', 'xai', 'inference', 'voice_live', 'fishaudio'"
             ))),
         }
     }
@@ -15239,6 +15240,50 @@ pub mod realtime_options {
                     }
                 },
             )?,
+        })
+    }
+
+    // Declared in rust/crates/lk-agents-abi/src/llm/realtime_options.rs.
+
+    pub fn fish_audio_clock_from_py(
+        obj: &Bound<'_, PyAny>,
+    ) -> PyResult<::lk_agents_abi::llm::realtime_options::FishAudioClock> {
+        let value = obj.extract::<::pyo3::pybacked::PyBackedStr>()?;
+        match &*value {
+            "input" => Ok(::lk_agents_abi::llm::realtime_options::FishAudioClock::Input),
+            "wall" => Ok(::lk_agents_abi::llm::realtime_options::FishAudioClock::Wall),
+            other => Err(::pyo3::exceptions::PyValueError::new_err(format!(
+                "FishAudioClock: {other:?} is not one of 'input', 'wall'"
+            ))),
+        }
+    }
+
+    // Declared in rust/crates/lk-agents-abi/src/llm/realtime_options.rs.
+    static FISH_AUDIO_SESSION: ::pyo3::sync::PyOnceLock<Py<::pyo3::types::PyType>> =
+        ::pyo3::sync::PyOnceLock::new();
+
+    pub fn fish_audio_session_from_py(
+        obj: &Bound<'_, PyAny>,
+    ) -> PyResult<::lk_agents_abi::llm::realtime_options::FishAudioSession> {
+        let py = obj.py();
+        if !obj.is_instance(FISH_AUDIO_SESSION.import(
+            py,
+            "livekit.agents._generated.realtime_options",
+            "FishAudioSession",
+        )?)? {
+            return Err(super::not_a(obj, "FishAudioSession"));
+        }
+        Ok(::lk_agents_abi::llm::realtime_options::FishAudioSession {
+            clock: crate::py_values::attr_with(obj, "FishAudioSession", "clock", |v| {
+                crate::generated::records::realtime_options::fish_audio_clock_from_py(v)
+            })?,
+            language: crate::py_values::attr_with(obj, "FishAudioSession", "language", |v| {
+                if v.is_none() {
+                    Ok(None)
+                } else {
+                    (v.extract::<::std::string::String>()).map(Some)
+                }
+            })?,
         })
     }
 }

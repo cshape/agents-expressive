@@ -2,6 +2,11 @@ from typing import Literal
 
 TTSModels = Literal["s1", "s2-pro", "s2.1-pro"]
 
+RealtimeModels = Literal["realtime-1-mini"]
+
+RealtimeClock = Literal["input", "wall"]
+"""What paces the Realtime API's reply audio: the caller's audio or the wall clock."""
+
 OutputFormat = Literal["wav", "pcm", "mp3", "opus"]
 
 LatencyMode = Literal["normal", "balanced", "low"]

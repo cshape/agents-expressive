@@ -477,7 +477,38 @@ pub struct InferenceGateway {
     pub inference_class: Option<String>,
 }
 
+/// What paces the Fish Audio Realtime API's reply audio: the wall clock, or the caller's audio
+/// (which then has to be pushed without pauses).
+#[crate::host(record(
+    module = "realtime_options",
+    path = "livekit.agents.llm.openai_protocol",
+    extract
+))]
+#[crate::host(wire_strs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FishAudioClock {
+    Input,
+    #[default]
+    Wall,
+}
+
+/// The Fish Audio Realtime API's own session settings, its `fish` block, set by
+/// `fishaudio.realtime.RealtimeModel`.
+#[crate::host(record(
+    module = "realtime_options",
+    path = "livekit.agents.llm.openai_protocol",
+    extract
+))]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FishAudioSession {
+    pub clock: FishAudioClock,
+    /// The BCP-47 tag of the language the agent speaks; detected per sentence when `None`.
+    #[host(default = None)]
+    pub language: Option<String>,
+}
+
 serialize_as_wire!(
+    FishAudioClock,
     NoiseReductionType,
     Eagerness,
     AzureSemanticVadType,

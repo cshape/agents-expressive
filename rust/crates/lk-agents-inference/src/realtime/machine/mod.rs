@@ -77,6 +77,11 @@ pub struct RealtimeMachine {
     /// The last messages this connection's server generated: only those hold audio to cut (one
     /// a replay recreated holds its text).
     spoken: VecDeque<String>,
+    /// Fish: the messages of the last response the server cancelled, which it cut itself.
+    cut_messages: BTreeSet<String>,
+    /// Fish: messages of the response being generated that nobody heard, deleted if it finishes
+    /// uncut (the cancel came too late).
+    unheard: BTreeSet<String>,
     /// `_response_created_futures`: the requests whose response is not created yet. How long one
     /// may wait is the driver's to say (it times out with `CancelReply`).
     pending_replies: BTreeSet<String>,
@@ -154,6 +159,8 @@ impl RealtimeMachine {
             closed_messages: BTreeSet::new(),
             deleted_calls: VecDeque::new(),
             spoken: VecDeque::new(),
+            cut_messages: BTreeSet::new(),
+            unheard: BTreeSet::new(),
             pending_replies: BTreeSet::new(),
             discarded: BTreeSet::new(),
             settled_discards: BTreeSet::new(),
@@ -418,6 +425,8 @@ impl RealtimeMachine {
         self.say_tags.clear();
         self.discarded_responses.clear();
         self.spoken.clear();
+        self.cut_messages.clear();
+        self.unheard.clear();
         self.stale_say.clear();
         step.merge(self.close_generation());
         // A reply asked for and not yet created is asked for again, now that the conversation it
@@ -792,6 +801,13 @@ impl RealtimeMachine {
                 if self.desired.get(&message_id).is_none() {
                     return Step::default();
                 }
+                if self.dialect.server_cuts_interrupted_replies
+                    && has_audio
+                    && audio_end_ms == 0
+                    && self.server_cuts(&message_id, audio_transcript.as_deref())
+                {
+                    return Step::default();
+                }
                 if has_audio && audio_end_ms > 0 {
                     // A message the server holds as text (a replay recreated it) has no audio.
                     if !self.spoken.contains(&message_id) {
@@ -817,6 +833,52 @@ impl RealtimeMachine {
                 )
             }
         }
+    }
+
+    /// Fish: whether a message nobody heard is left to the server, which cuts an interrupted reply
+    /// itself and refuses to delete one in progress. One the person read part of (no audio out)
+    /// stays as it is. Only a reply that finished uncut is deleted, now or when it finishes.
+    fn server_cuts(&mut self, message_id: &str, transcript: Option<&str>) -> bool {
+        let read = transcript.is_some_and(|text| !text.is_empty());
+        let generating = matches!(&self.generation, Generation::Active { messages, .. }
+            if messages.contains_key(message_id));
+        if generating && !read {
+            self.unheard.insert(message_id.to_owned());
+        }
+        let cut = self.cut_messages.remove(message_id);
+        generating || cut || read
+    }
+
+    /// Fish: a response ended. A cancelled one the server cut; the messages of a completed one
+    /// nobody heard are deleted, since the server keeps a finished reply as said.
+    fn settle_cut_messages(
+        &mut self,
+        now: Ts,
+        status: GenerationStatus,
+        messages: &BTreeMap<String, MessageState>,
+    ) -> Step {
+        let unheard = std::mem::take(&mut self.unheard);
+        let mut step = Step::default();
+        match status {
+            GenerationStatus::Cancelled => {
+                self.cut_messages = messages.keys().cloned().collect();
+            }
+            GenerationStatus::Completed => {
+                for message_id in unheard.into_iter().filter(|id| messages.contains_key(id)) {
+                    step.merge(self.command(
+                        now,
+                        Command::Truncate(lk_agents_abi::llm::realtime::Truncate {
+                            message_id,
+                            has_audio: true,
+                            audio_end_ms: 0,
+                            audio_transcript: None,
+                        }),
+                    ));
+                }
+            }
+            _ => {}
+        }
+        step
     }
 
     fn admit_reply(&self, req_id: &str) -> Option<Step> {

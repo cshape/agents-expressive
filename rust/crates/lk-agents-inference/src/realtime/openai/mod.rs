@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod context_sync_tests;
 mod encode;
+#[cfg(test)]
+mod fish_tests;
 mod model;
 pub(crate) mod queue;
 #[cfg(test)]

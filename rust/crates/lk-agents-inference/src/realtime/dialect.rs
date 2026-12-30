@@ -44,6 +44,7 @@ const fn server_vad(silence_duration_ms: u32) -> TurnDetection {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CapabilityOverrides {
     pub message_truncation: Option<bool>,
+    pub auto_tool_reply_generation: Option<bool>,
     pub per_response_tool_choice: Option<bool>,
     pub can_disable_turn_detection: Option<bool>,
     pub supports_say: Option<bool>,
@@ -56,6 +57,17 @@ pub enum Protocol {
     Ga,
     /// The pre-GA protocol: a flat `session` and the beta event names.
     Beta,
+}
+
+/// The `session` object a provider's `session.update` carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SessionShape {
+    #[default]
+    Openai,
+    /// Top-level voice and turn detection, and no GA session type or output limits.
+    Xai,
+    /// Only the fields the server reads, and the `fish` block of its own settings.
+    FishAudio,
 }
 
 /// The vendor of Azure OpenAI, which speaks the OpenAI dialect.
@@ -87,6 +99,7 @@ pub struct Dialect {
 
     /// Applied on the socket by [`crate::realtime::openai::wire::WireShape`].
     pub protocol: Protocol,
+    pub session_shape: SessionShape,
 
     /// `session(turn_detection_disabled=True)` is honoured. xAI ignores the argument.
     pub supports_turn_detection_disabled: bool,
@@ -105,6 +118,12 @@ pub struct Dialect {
     /// `say()` is xAI's `force_message`, answered with no `metadata.client_event_id` (hence the
     /// FIFO tag queue in [`crate::realtime::machine`]). Off: `say()` is refused.
     pub force_message_say: bool,
+    /// The server cuts a reply the caller interrupted by itself (its `conversation.item.truncate`
+    /// does nothing) and refuses to delete one still in progress (`item_delete_in_progress`): an
+    /// unheard reply is deleted only once it finished uncut.
+    pub server_cuts_interrupted_replies: bool,
+    /// The handshake response header naming why the server refused the connection.
+    pub refusal_code_header: Option<&'static str>,
     /// Codes terminal on this provider beyond [`FATAL_ERROR_CODES`].
     pub extra_fatal_codes: &'static [&'static str],
 }
@@ -211,11 +230,13 @@ pub const OPENAI: Dialect = Dialect {
     forced_modalities: None,
     caps: CapabilityOverrides {
         message_truncation: None,
+        auto_tool_reply_generation: None,
         per_response_tool_choice: None,
         can_disable_turn_detection: None,
         supports_say: None,
     },
     protocol: Protocol::Ga,
+    session_shape: SessionShape::Openai,
     supports_turn_detection_disabled: true,
     ignore_unknown_function_calls: false,
     defer_transcript_finalization: false,
@@ -223,6 +244,8 @@ pub const OPENAI: Dialect = Dialect {
     repair_empty_delete_item_id: false,
     anchor_root_at_tail: false,
     force_message_say: false,
+    server_cuts_interrupted_replies: false,
+    refusal_code_header: None,
     extra_fatal_codes: &[],
 };
 
@@ -259,6 +282,7 @@ pub const XAI: Dialect = Dialect {
     forced_modalities: Some(&["audio", "text"]),
     caps: CapabilityOverrides {
         message_truncation: None,
+        auto_tool_reply_generation: None,
         per_response_tool_choice: Some(false),
         // "client turn-taking is not stable during testing"
         can_disable_turn_detection: Some(false),
@@ -266,6 +290,7 @@ pub const XAI: Dialect = Dialect {
         supports_say: Some(true),
     },
     protocol: Protocol::Ga,
+    session_shape: SessionShape::Xai,
     supports_turn_detection_disabled: false,
     ignore_unknown_function_calls: true,
     defer_transcript_finalization: true,
@@ -273,6 +298,8 @@ pub const XAI: Dialect = Dialect {
     repair_empty_delete_item_id: true,
     anchor_root_at_tail: true,
     force_message_say: true,
+    server_cuts_interrupted_replies: false,
+    refusal_code_header: None,
     extra_fatal_codes: &[],
 };
 
@@ -295,6 +322,44 @@ pub const VOICE_LIVE: Dialect = Dialect {
     ..OPENAI
 };
 
+/// `livekit-plugins-fishaudio/realtime`: Fish Audio's Realtime API (realtime-1-mini). The model
+/// takes the turns by itself and continues a reply once it has the tool results; a reply it
+/// started before a result came is spoken as it streams.
+pub const FISH_AUDIO: Dialect = Dialect {
+    provider: RealtimeProvider::FishAudio,
+    provider_label: "Fish Audio Realtime API",
+    vendor: "fishaudio",
+    default_base_url: "wss://api.fish.audio/v1/realtime",
+    api_key_env: "FISH_API_KEY",
+    default_model: "realtime-1-mini",
+    // The server's default voice.
+    default_voice: "",
+    // On by default, the model the server's: the plugin always gives it.
+    default_transcription_model: None,
+    // The server reads only `eagerness`, `create_response` and `interrupt_response`.
+    default_turn_detection: Some(TurnDetection::Semantic(SemanticVad {
+        eagerness: None,
+        create_response: None,
+        interrupt_response: None,
+    })),
+    // A session has no time limit to recycle under.
+    default_max_session_duration: None,
+    caps: CapabilityOverrides {
+        message_truncation: None,
+        auto_tool_reply_generation: Some(true),
+        // The session's `tool_choice` only; none per response.
+        per_response_tool_choice: Some(false),
+        can_disable_turn_detection: None,
+        supports_say: None,
+    },
+    session_shape: SessionShape::FishAudio,
+    // Its items' `previous_item_id` may be null, meaning the end of the conversation.
+    anchor_root_at_tail: true,
+    server_cuts_interrupted_replies: true,
+    refusal_code_header: Some("x-fish-error-code"),
+    ..OPENAI
+};
+
 /// The provider's name.
 impl std::fmt::Display for Dialect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -310,6 +375,7 @@ impl Dialect {
             RealtimeProvider::Xai => XAI,
             RealtimeProvider::Inference => INFERENCE,
             RealtimeProvider::VoiceLive => VOICE_LIVE,
+            RealtimeProvider::FishAudio => FISH_AUDIO,
         }
     }
 }
@@ -344,7 +410,7 @@ impl Dialect {
             // Same as `turn_detection` until the dialects say otherwise (R-11).
             auto_turn_reply_generation: server_turn_taking(turn_detection),
             user_transcription,
-            auto_tool_reply_generation: false,
+            auto_tool_reply_generation: c.auto_tool_reply_generation.unwrap_or(false),
             audio_output,
             manual_function_calls: true,
             can_disable_turn_detection: c
@@ -371,6 +437,7 @@ mod tests {
             ("xai", RealtimeProvider::Xai),
             ("inference", RealtimeProvider::Inference),
             ("voice_live", RealtimeProvider::VoiceLive),
+            ("fishaudio", RealtimeProvider::FishAudio),
         ] {
             let dialect = Dialect::of(RealtimeProvider::from_wire(name).unwrap());
             assert_eq!(dialect.provider, provider);
@@ -396,6 +463,21 @@ mod tests {
         // the shared half agrees
         assert_eq!(xai.turn_detection, oai.turn_detection);
         assert!(xai.message_truncation && xai.manual_function_calls);
+    }
+
+    // Catches: the framework sending `response.create` after a tool result, which Fish answers by
+    // itself, or a per-response tool choice it ignores.
+    #[test]
+    fn fish_continues_after_tool_results_and_takes_no_tool_choice_per_response() {
+        let td = FISH_AUDIO.default_turn_detection.clone();
+        let caps = FISH_AUDIO.capabilities(td.as_ref(), false, true, true);
+        assert!(caps.auto_tool_reply_generation);
+        assert!(!caps.per_response_tool_choice);
+        assert!(caps.turn_detection && caps.auto_turn_reply_generation);
+        assert!(caps.can_disable_turn_detection, "nothing was given, so it can still be disabled");
+        // detecting turns without answering them is a setting, not a request for manual turns
+        assert!(!FISH_AUDIO.capabilities(td.as_ref(), true, true, true).can_disable_turn_detection);
+        assert!(!caps.supports_say);
     }
 
     // Catches: `_server_turn_taking_enabled` written as `create_response == Some(true)`.

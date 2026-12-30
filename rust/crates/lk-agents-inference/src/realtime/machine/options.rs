@@ -1,6 +1,7 @@
 use crate::realtime::dialect::Dialect;
 use lk_agents_abi::llm::realtime_options::{
-    AudioTranscription, NoiseReduction, Reasoning, Tracing, Truncation, TurnDetection, Voice,
+    AudioTranscription, FishAudioSession, NoiseReduction, Reasoning, Tracing, Truncation,
+    TurnDetection, Voice,
 };
 use lk_agents_abi::{Maybe, ToolChoice};
 use std::time::Duration;
@@ -28,6 +29,8 @@ pub struct SessionOptions {
     /// On the wire only when set.
     pub reasoning: Option<Reasoning>,
     pub max_session_duration: Option<Duration>,
+    /// Fish Audio's own settings, sent with every full session update; `None` elsewhere.
+    pub fish: Option<FishAudioSession>,
 }
 
 /// Transcription by `model`, with the server's other defaults.
@@ -55,6 +58,7 @@ impl SessionOptions {
             truncation: None,
             reasoning: None,
             max_session_duration: d.default_max_session_duration,
+            fish: None,
         }
     }
 

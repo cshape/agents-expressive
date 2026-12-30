@@ -191,6 +191,35 @@ impl OpenAIRealtime {
     }
 }
 
+/// A failed handshake. A provider that says why it refused a key (`refusal_code_header`) gets the
+/// reason and its code in the message; whether to retry is the status's either way.
+fn handshake_error(
+    what: &str,
+    refusal_code_header: Option<&str>,
+    error: TransportError,
+) -> ApiError {
+    let refusal = match (&error, refusal_code_header) {
+        (TransportError::Status { status, headers, .. }, Some(header)) => {
+            refusal_reason(*status).map(|reason| (reason, headers.get(header).map(str::to_owned)))
+        }
+        _ => None,
+    };
+    let error = lk_agents_net::transport::connect_error(what, error);
+    let Some((reason, code)) = refusal else { return error };
+    let code = code.map(|code| format!(" ({code})")).unwrap_or_default();
+    ApiError { message: format!("{what} refused the connection: {reason}{code}"), ..error }
+}
+
+/// The handshake refusals that are the same on every attempt.
+fn refusal_reason(status: i64) -> Option<&'static str> {
+    Some(match status {
+        401 => "the API key is missing or invalid",
+        402 => "not enough API credit, or the API key reached its spend limit",
+        403 => "the API key does not have access",
+        _ => return None,
+    })
+}
+
 /// `_warn_on_half_disabled_turn_taking`: the client takes the turns but the server still cuts its
 /// own response on speech.
 pub fn warn_on_half_disabled_turn_taking(td: &lk_agents_abi::Maybe<Option<TurnDetection>>) {
@@ -313,6 +342,7 @@ impl OpenAIRealtime {
             transport: self.transport.clone(),
             clock: self.clock.clone(),
             provider_label: self.dialect.provider_label,
+            refusal_code_header: self.dialect.refusal_code_header,
             label,
             events: ev_tx,
             images: self.images.clone(),
@@ -454,6 +484,7 @@ struct Pump {
     transport: Arc<dyn WsTransport>,
     clock: Arc<dyn Clock>,
     provider_label: &'static str,
+    refusal_code_header: Option<&'static str>,
     label: String,
     events: super::queue::Delivery,
     images: Arc<dyn ImageResolver + Send + Sync>,
@@ -615,7 +646,7 @@ impl Pump {
                 }
                 result = &mut connect => match result {
                     Ok(pair) => break pair,
-                    Err(error) => return Err(lk_agents_net::transport::connect_error(self.provider_label, error)),
+                    Err(error) => return Err(handshake_error(self.provider_label, self.refusal_code_header, error)),
                 }
             }
         };
@@ -1012,3 +1043,50 @@ impl lk_agents_abi::RealtimeSession for OpenAIRealtimeSession {
 mod tests;
 
 mod retirement;
+
+#[cfg(test)]
+mod handshake_tests {
+    use super::*;
+
+    fn refused(status: i64, code: Option<&str>) -> TransportError {
+        let mut headers = lk_agents_abi::Headers::new();
+        if let Some(code) = code {
+            headers.insert("x-fish-error-code", code);
+        }
+        TransportError::Status { status, message: "Forbidden".into(), headers, body: None }
+    }
+
+    // Catches: a refused Fish key reported without why, or retried.
+    #[test]
+    fn a_refused_key_says_why_and_is_final() {
+        let error = handshake_error(
+            "Fish Audio Realtime API",
+            Some("x-fish-error-code"),
+            refused(403, Some("insufficient_scope")),
+        );
+        assert_eq!(
+            error.message,
+            "Fish Audio Realtime API refused the connection: the API key does not have access \
+             (insufficient_scope)"
+        );
+        assert_eq!(error.status_code, Some(403));
+        assert!(!error.retryable);
+    }
+
+    // Catches: a provider without a refusal header, or a retryable status, losing the shared
+    // message and retry decision.
+    #[test]
+    fn other_failures_keep_the_shared_mapping() {
+        let plain = |status, header| {
+            handshake_error("Fish Audio Realtime API", header, refused(status, Some("x")))
+        };
+        let shared = lk_agents_net::transport::connect_error(
+            "Fish Audio Realtime API",
+            refused(503, Some("x")),
+        );
+        assert_eq!(plain(503, Some("x-fish-error-code")).message, shared.message);
+        assert!(plain(503, Some("x-fish-error-code")).retryable);
+        let openai = lk_agents_net::transport::connect_error("OpenAI", refused(401, None));
+        assert_eq!(handshake_error("OpenAI", None, refused(401, None)).message, openai.message);
+    }
+}

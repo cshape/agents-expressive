@@ -63,7 +63,7 @@ pub fn encode(
 fn session_update(event_id: &str, config: SessionConfig, dialect: &Dialect) -> ClientEvent {
     ClientEvent::SessionUpdate {
         event_id: event_id.to_owned(),
-        session: Box::new(Session::new(config, dialect.provider, dialect.protocol)),
+        session: Box::new(Session::new(config, dialect.session_shape, dialect.protocol)),
     }
 }
 
@@ -114,6 +114,7 @@ pub fn session_options(event_id: &str, opts: &SessionOptions, dialect: &Dialect)
             truncation: opts.truncation.clone().map(Some),
             reasoning: opts.reasoning.clone().map(Some),
             tools: None,
+            fish: opts.fish.clone(),
         },
         dialect,
     )

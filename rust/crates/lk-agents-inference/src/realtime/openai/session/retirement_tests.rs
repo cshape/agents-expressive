@@ -66,6 +66,7 @@ fn pump() -> (Pump, Arc<Shared>, queue::EventReceiver) {
         transport: Arc::new(FakeWs::new(vec![])),
         clock,
         provider_label: "openai",
+        refusal_code_header: None,
         label: "cleanup".into(),
         events,
         images: Arc::new(NoImages),

@@ -6,15 +6,15 @@ use lk_agents_abi::llm::realtime::{
     OpenAIRealtimeModel, RealtimeConfigurationError, RealtimeProvider,
 };
 use lk_agents_abi::llm::realtime_options::{
-    AudioTranscription, InferenceGateway, NoiseReduction, Reasoning, ServerVad, Tracing,
-    Truncation, TurnDetection, Voice,
+    AudioTranscription, FishAudioSession, InferenceGateway, NoiseReduction, Reasoning, ServerVad,
+    Tracing, Truncation, TurnDetection, Voice,
 };
 use lk_agents_abi::{ApiConnectOptions, Maybe, Modalities, ToolChoice};
 use lk_agents_net::task::TokioSpawner;
 
 use super::session::{Auth, Connect, OpenAIRealtime};
 use super::wire::Azure;
-use crate::realtime::dialect::{AZURE_VENDOR, Dialect, OPENAI, UNKNOWN_VENDOR};
+use crate::realtime::dialect::{AZURE_VENDOR, Dialect, OPENAI, SessionShape, UNKNOWN_VENDOR};
 use crate::realtime::machine::{OptionsPatch, SessionOptions, transcription};
 use lk_agents_net::env::ProcessEnv;
 
@@ -36,6 +36,7 @@ struct Config {
     dialect: Option<RealtimeProvider>,
     label: Option<String>,
     gateway: Option<InferenceGateway>,
+    fish: Option<FishAudioSession>,
 }
 
 /// The caller's key and base URL, with the environment's defaults: Azure OpenAI's when Azure is
@@ -157,6 +158,9 @@ fn build(env: &ProcessEnv, config: Config) -> Result<OpenAIRealtime, RealtimeCon
     if let Maybe::Given(duration) = config.max_session_duration {
         opts.max_session_duration = duration;
     }
+    if dialect.session_shape == SessionShape::FishAudio {
+        opts.fish = Some(fish_session(config.fish.unwrap_or_default()));
+    }
     let auth = if is_inference {
         let gateway = config.gateway.unwrap_or_default();
         Auth::Inference {
@@ -194,6 +198,16 @@ fn build(env: &ProcessEnv, config: Config) -> Result<OpenAIRealtime, RealtimeCon
     Ok(native)
 }
 
+/// The `fish` block as sent: the language a normalized BCP-47 tag, since the server drops one it
+/// cannot read ("en_us" or "english") without a word.
+fn fish_session(mut fish: FishAudioSession) -> FishAudioSession {
+    fish.language = fish
+        .language
+        .filter(|language| !language.is_empty())
+        .map(|language| lk_agents_abi::LanguageCode::new(&language).to_string());
+    fish
+}
+
 impl OpenAIRealtimeModel for OpenAIRealtime {
     type Env = ProcessEnv;
 
@@ -221,6 +235,7 @@ impl OpenAIRealtimeModel for OpenAIRealtime {
         dialect: Option<RealtimeProvider>,
         label: Option<String>,
         gateway: Option<InferenceGateway>,
+        fish: Option<FishAudioSession>,
     ) -> Result<Self, RealtimeConfigurationError> {
         let options = OptionsPatch {
             voice: Maybe::NotGiven,
@@ -251,6 +266,7 @@ impl OpenAIRealtimeModel for OpenAIRealtime {
                 dialect,
                 label,
                 gateway,
+                fish,
             },
         )
     }
@@ -298,7 +314,7 @@ impl OpenAIRealtimeModel for OpenAIRealtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::realtime::dialect::XAI;
+    use crate::realtime::dialect::{FISH_AUDIO, XAI};
     use lk_agents_abi::llm::realtime_options::{
         AzureDeepNoiseSuppression, AzureVoice, NoiseReductionType, RetentionRatio, ServerVad,
         TruncationStrategy,
@@ -362,6 +378,42 @@ mod tests {
         );
         let missing = endpoint(&config(None, None), Some(&XAI), vars(&[])).unwrap_err();
         assert!(missing.contains("XAI_API_KEY"));
+    }
+
+    // Catches: Fish's key read from OPENAI_API_KEY (sending an OpenAI key to Fish), an empty key
+    // counted as given, or Fish's endpoint not the default.
+    #[test]
+    fn fish_takes_only_its_own_key_and_url() {
+        let env = vars(&[("OPENAI_API_KEY", "sk-not-for-fish"), ("FISH_API_KEY", "fish")]);
+        assert_eq!(
+            endpoint(&config(Some(""), None), Some(&FISH_AUDIO), &env).unwrap(),
+            (Some("fish".into()), "wss://api.fish.audio/v1/realtime".into())
+        );
+        let env = vars(&[("OPENAI_API_KEY", "sk-not-for-fish")]);
+        let missing = endpoint(&config(Some(""), None), Some(&FISH_AUDIO), env).unwrap_err();
+        assert!(missing.contains("FISH_API_KEY"));
+        assert_eq!(
+            super::super::wire::process_base_url(
+                FISH_AUDIO.default_base_url,
+                "realtime-1-mini",
+                None
+            ),
+            "wss://api.fish.audio/v1/realtime?model=realtime-1-mini"
+        );
+    }
+
+    // Catches: a language tag Fish cannot read ("en_us", "english") sent as given, which the server
+    // drops without a word.
+    #[test]
+    fn fish_language_is_sent_as_a_bcp47_tag() {
+        let tag = |language: &str| {
+            fish_session(FishAudioSession { language: Some(language.into()), ..Default::default() })
+                .language
+        };
+        assert_eq!(tag("en_us").as_deref(), Some("en-US"));
+        assert_eq!(tag("english").as_deref(), Some("en"));
+        assert_eq!(tag("ja").as_deref(), Some("ja"));
+        assert_eq!(tag(""), None);
     }
 
     // Catches: Azure reading OPENAI_API_KEY, its endpoint not joined under `/openai`, or a base

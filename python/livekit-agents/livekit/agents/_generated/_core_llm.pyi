@@ -36,6 +36,7 @@ from .provider_format import ConvertedItem, ProviderMessages
 from .realtime import RealtimeCapabilities
 from .realtime_options import (
     AudioTranscription,
+    FishAudioSession,
     InferenceGateway,
     NoiseReduction,
     RealtimeProvider,
@@ -498,14 +499,15 @@ class OpenAIRealtimeModel:
         dialect: RealtimeProvider | None = None,
         label: str | None = None,
         gateway: InferenceGateway | None = None,
+        fish: FishAudioSession | None = None,
     ) -> None:
         """Not given, `model`, `voice` and the session options are the dialect's defaults. The key
         and base URL fall back to the dialect's environment: for Azure (`azure_deployment` or
         `entra_token`), `AZURE_OPENAI_API_KEY` and `{azure_endpoint}/openai`, `azure_endpoint`
         else `AZURE_OPENAI_ENDPOINT`; for OpenAI, `OPENAI_API_KEY` and `OPENAI_BASE_URL`, else
-        OpenAI's. `dialect`, `label` and `gateway` are the provider class's own. One instance
-        serves every job it is handed to; a LiveKit Inference connection carries the identity of
-        the job it runs for.
+        OpenAI's. `dialect`, `label`, `gateway` and `fish` are the provider class's own. One
+        instance serves every job it is handed to; a LiveKit Inference connection carries the
+        identity of the job it runs for.
         """
     @property
     def provider(self) -> str: ...

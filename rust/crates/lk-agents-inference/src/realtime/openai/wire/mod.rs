@@ -1,7 +1,6 @@
 use crate::realtime::dialect::{NUM_CHANNELS, Protocol, SAMPLE_RATE};
 use base64::Engine as _;
 use lk_agents_abi::llm::provider_format::ImageResolver;
-use lk_agents_abi::llm::realtime::RealtimeProvider;
 use lk_agents_abi::{ChatContent, ChatItem, ChatMessage, FunctionCall, FunctionCallOutput, Role};
 use serde_json::Value;
 use std::time::SystemTime;

@@ -1,6 +1,8 @@
 use super::*;
+use crate::realtime::dialect::SessionShape;
 use lk_agents_abi::llm::realtime_options::{
-    AudioTranscription, NoiseReduction, Reasoning, Tracing, Truncation, TurnDetection, Voice,
+    AudioTranscription, FishAudioSession, NoiseReduction, Reasoning, Tracing, Truncation,
+    TurnDetection, Voice,
 };
 use serde::{Serialize, Serializer};
 
@@ -144,6 +146,9 @@ pub struct SessionConfig {
     pub reasoning: Patch<Reasoning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Tool>>,
+    /// Fish Audio's own settings; only its session shape sends them.
+    #[serde(skip)]
+    pub fish: Option<FishAudioSession>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -214,16 +219,18 @@ pub enum Session {
     Ga(SessionConfig),
     Beta(BetaSession),
     Xai(XaiSession),
+    FishAudio(FishSession),
 }
 
 impl Session {
-    pub fn new(config: SessionConfig, provider: RealtimeProvider, protocol: Protocol) -> Self {
+    pub fn new(config: SessionConfig, shape: SessionShape, protocol: Protocol) -> Self {
         if protocol == Protocol::Beta {
-            Self::Beta(config.into())
-        } else if provider == RealtimeProvider::Xai {
-            Self::Xai(config.into())
-        } else {
-            Self::Ga(config)
+            return Self::Beta(config.into());
+        }
+        match shape {
+            SessionShape::Openai => Self::Ga(config),
+            SessionShape::Xai => Self::Xai(config.into()),
+            SessionShape::FishAudio => Self::FishAudio(config.into()),
         }
     }
 
@@ -232,6 +239,8 @@ impl Session {
             Self::Ga(s) => s.model = None,
             Self::Beta(s) => s.model = None,
             Self::Xai(s) => s.model = None,
+            // Fish reads the model from the URL only.
+            Self::FishAudio(_) => {}
         }
     }
 }
@@ -333,6 +342,50 @@ impl From<SessionConfig> for XaiSession {
             tools: s.tools,
             reasoning: s.reasoning,
             audio: s.audio,
+        }
+    }
+}
+
+/// Fish Audio's session: the fields its server reads (it ignores the rest of OpenAI's), and its
+/// `fish` block.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename = "realtime")]
+pub struct FishSession {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<Tool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_modalities: Option<Vec<Modality>>,
+    #[serde(skip_serializing_if = "AudioConfig::is_empty")]
+    audio: AudioConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fish: Option<FishBlock>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FishBlock {
+    clock: lk_agents_abi::llm::realtime_options::FishAudioClock,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+}
+
+impl From<SessionConfig> for FishSession {
+    fn from(mut s: SessionConfig) -> Self {
+        s.audio.input.noise_reduction = None;
+        s.audio.output.speed = None;
+        // An empty voice leaves the server's default; any other name is a Fish voice ID.
+        s.audio.output.voice = s
+            .audio
+            .output
+            .voice
+            .filter(|voice| !matches!(voice, Voice::Name(name) if name.is_empty()));
+        Self {
+            instructions: s.instructions,
+            tools: s.tools,
+            output_modalities: s.output_modalities,
+            audio: s.audio,
+            fish: s.fish.map(|fish| FishBlock { clock: fish.clock, language: fish.language }),
         }
     }
 }

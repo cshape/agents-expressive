@@ -11,7 +11,7 @@ from typing import Final, Literal, TypeAlias
 #     rust/crates/lk-agents-abi/src/llm/realtime_options.rs
 
 
-RealtimeProvider: TypeAlias = Literal["openai", "xai", "inference", "voice_live"]
+RealtimeProvider: TypeAlias = Literal["openai", "xai", "inference", "voice_live", "fishaudio"]
 """The realtime provider selected at configuration time, including gateway model prefixes."""
 
 
@@ -162,6 +162,23 @@ class InferenceGateway:
     inference_class: str | None = None
 
 
+FishAudioClock: TypeAlias = Literal["input", "wall"]
+"""What paces the Fish Audio Realtime API's reply audio: the wall clock, or the caller's audio
+(which then has to be pushed without pauses).
+"""
+
+
+@dataclass(kw_only=True, slots=True)
+class FishAudioSession:
+    """The Fish Audio Realtime API's own session settings, its `fish` block, set by
+    `fishaudio.realtime.RealtimeModel`.
+    """
+
+    clock: FishAudioClock
+    language: str | None = None
+    """The BCP-47 tag of the language the agent speaks; detected per sentence when `None`."""
+
+
 NoiseReduction: TypeAlias = NoiseReductionType | AzureDeepNoiseSuppression
 """Input noise reduction: OpenAI's by microphone type, or Voice Live's."""
 
@@ -188,6 +205,7 @@ AzureVoice.__module__ = "livekit.agents.llm.openai_protocol"
 Tracing.__module__ = "livekit.agents.llm.openai_protocol"
 RetentionRatio.__module__ = "livekit.agents.llm.openai_protocol"
 Reasoning.__module__ = "livekit.agents.llm.openai_protocol"
+FishAudioSession.__module__ = "livekit.agents.llm.openai_protocol"
 
 
 SAMPLE_RATE: Final = 24000

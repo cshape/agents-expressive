@@ -552,6 +552,9 @@ impl RealtimeMachine {
             }
         }
 
+        if self.dialect.server_cuts_interrupted_replies {
+            step.merge(self.settle_cut_messages(now, done.status, &messages));
+        }
         let metrics = self.response_metrics(now, &done.response_id, done.status, &done.usage);
         step.events.push(Event::GenerationDone(GenerationDone {
             response_id: done.response_id.clone(),

@@ -3,8 +3,8 @@ use crate::{ApiConnectOptions, AudioFrame, Maybe, ToolChoice, ToolSpec, Ts};
 use crate::{ChatItem, FunctionCall};
 
 use super::realtime_options::{
-    AudioTranscription, InferenceGateway, NoiseReduction, Reasoning, Tracing, Truncation,
-    TurnDetection, Voice,
+    AudioTranscription, FishAudioSession, InferenceGateway, NoiseReduction, Reasoning, Tracing,
+    Truncation, TurnDetection, Voice,
 };
 
 // The reference's stream-of-streams is flattened into `Event`s the host reassembles;
@@ -48,6 +48,8 @@ pub enum RealtimeProvider {
     Xai,
     Inference,
     VoiceLive,
+    #[host(rename = "fishaudio")]
+    FishAudio,
 }
 
 #[crate::host(record(
@@ -839,9 +841,9 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
     /// and base URL fall back to the dialect's environment: for Azure (`azure_deployment` or
     /// `entra_token`), `AZURE_OPENAI_API_KEY` and `{azure_endpoint}/openai`, `azure_endpoint`
     /// else `AZURE_OPENAI_ENDPOINT`; for OpenAI, `OPENAI_API_KEY` and `OPENAI_BASE_URL`, else
-    /// OpenAI's. `dialect`, `label` and `gateway` are the provider class's own. One instance
-    /// serves every job it is handed to; a LiveKit Inference connection carries the identity of
-    /// the job it runs for.
+    /// OpenAI's. `dialect`, `label`, `gateway` and `fish` are the provider class's own. One
+    /// instance serves every job it is handed to; a LiveKit Inference connection carries the
+    /// identity of the job it runs for.
     #[host(init)]
     #[allow(
         clippy::too_many_arguments,
@@ -871,6 +873,7 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
         #[host(default = None)] dialect: Option<RealtimeProvider>,
         #[host(default = None)] label: Option<String>,
         #[host(default = None)] gateway: Option<InferenceGateway>,
+        #[host(default = None)] fish: Option<FishAudioSession>,
     ) -> Result<Self, RealtimeConfigurationError>;
     #[host(getter)]
     fn provider(&self) -> String;
@@ -900,7 +903,8 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
 
 /// A realtime model over the OpenAI Realtime protocol, whose sessions run in the core: OpenAI,
 /// Azure OpenAI and every provider speaking it. A provider subclass sets `_dialect`,
-/// `_provider_label` (the name logs and metrics give it) and, for LiveKit Inference, `_gateway`.
+/// `_provider_label` (the name logs and metrics give it), for LiveKit Inference `_gateway`, and
+/// for Fish Audio `_fish`.
 #[crate::host(facade(
     path = "livekit.agents.llm.openai_protocol",
     extended,
@@ -910,7 +914,12 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
     refuse(session),
     node = "session.llm_node",
     base_args(capabilities),
-    host_args(dialect = "self._dialect", label = "self._provider_label", gateway = "self._gateway")
+    host_args(
+        dialect = "self._dialect",
+        label = "self._provider_label",
+        gateway = "self._gateway",
+        fish = "self._fish"
+    )
 ))]
 pub trait OpenAIRealtimeModelFacade {
     /// A realtime model over the OpenAI Realtime protocol.
