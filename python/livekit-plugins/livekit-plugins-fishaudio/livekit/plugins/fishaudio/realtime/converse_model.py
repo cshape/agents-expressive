@@ -50,6 +50,9 @@ _MAX_UNSENT_AUDIO_FRAMES = _MAX_INPUT_BUFFER_MS // _FRAME_MS
 # waiting at every tick of a window, one more frame is sent to catch up.
 _INPUT_CUSHION_BYTES = 2 * _FRAME_BYTES
 _INPUT_CATCH_UP_TICKS = 10
+# Fish Audio reads caller audio at the pace of speech, so the audio sent may run ahead of the
+# clock by this much and no more: what is further ahead for good is delay for good.
+_MAX_INPUT_AHEAD = 0.3
 # Between replies Fish Audio sends exact zeros: sound is audio whose RMS (0 to 1) is above this,
 # and it lasts while the audio stays above the lower level.
 _SOUND_LEVEL = 3e-4
@@ -338,6 +341,8 @@ class ConverseSession(
         # the least caller audio left waiting after a tick, over the ticks counted so far
         self._input_floor_bytes = _MAX_INPUT_BUFFER_BYTES
         self._input_floor_ticks = 0
+        # the time on the loop's clock that the audio sent to this session reaches
+        self._input_sent_until = asyncio.get_running_loop().time()
         # caller audio frames queued on the connection and not yet taken by it
         self._unsent_audio: set[int] = set()
 
@@ -602,11 +607,23 @@ class ConverseSession(
 
     def _take_caller_audio(self) -> list[bytes]:
         """The caller audio to send on one 20 ms tick."""
+        now = asyncio.get_running_loop().time()
+        # ticks were missed while the connection took no writes or the event loop was busy:
+        # audio older than the input buffer keeps is lost, so that time is not made up for
+        self._input_sent_until = max(self._input_sent_until, now - _MAX_INPUT_BUFFER_MS / 1000)
+        frames = self._next_caller_frames(ahead=self._input_sent_until - now)
+        self._input_sent_until += len(frames) * _FRAME_MS / 1000
+        return frames
+
+    def _next_caller_frames(self, *, ahead: float) -> list[bytes]:
         if len(self._input_buf) < _FRAME_BYTES:
-            # the caller's audio is late: silence keeps the session clock, and the audio
-            # that comes next is sent one frame behind
             self._input_floor_bytes = _MAX_INPUT_BUFFER_BYTES
             self._input_floor_ticks = 0
+            if ahead >= _FRAME_MS / 1000 / 2:
+                # the audio sent already covers this tick
+                return []
+            # the caller's audio is late: silence keeps the session clock, and the audio
+            # that comes next is sent one frame behind
             return [bytes(_FRAME_BYTES)]
 
         frames = [self._take_caller_frame()]
@@ -615,9 +632,11 @@ class ConverseSession(
         if self._input_floor_ticks < _INPUT_CATCH_UP_TICKS:
             return frames
 
-        if self._input_floor_bytes >= _INPUT_CUSHION_BYTES:
+        ahead_with_extra = ahead + 2 * _FRAME_MS / 1000
+        if self._input_floor_bytes >= _INPUT_CUSHION_BYTES and ahead_with_extra <= _MAX_INPUT_AHEAD:
             # more audio than the cushion waited through the whole window, so Fish Audio
-            # is hearing the caller late: an extra frame brings it back
+            # is hearing the caller late: an extra frame brings it back. A caller whose clock
+            # runs fast uses up the room ahead; the input buffer then drops the surplus
             frames.append(self._take_caller_frame())
         self._input_floor_bytes = _MAX_INPUT_BUFFER_BYTES
         self._input_floor_ticks = 0
@@ -737,6 +756,7 @@ class ConverseSession(
         self._max_text_bytes = int(limits.get("max_text_bytes") or _DEFAULT_MAX_TEXT_BYTES)
         self._connected = True
         self._was_connected = True
+        self._input_sent_until = asyncio.get_running_loop().time()
         # what the caller said while there was no session is not said to this one
         self._input_buf.clear()
         self.report(llm_duplex.Ready())

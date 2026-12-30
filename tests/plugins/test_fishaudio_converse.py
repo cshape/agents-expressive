@@ -422,6 +422,160 @@ async def test_late_caller_audio_does_not_delay_the_caller_for_good() -> None:
         await until(lambda: len(session._input_buf) < _FRAME_BYTES, "the backlog stayed")
 
 
+class _Sent:
+    """What a session sends when its ticks come on time, against what the caller said.
+
+    The loop's clock is set by hand while it is in use, so nothing may be awaited meanwhile.
+    """
+
+    def __init__(self, session: ConverseSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.session = session
+        self.said = bytearray()
+        self.heard = bytearray()
+        self.most_ahead_ms = 0
+        self._now_ms = 0
+        self._sent_frames = 0
+        loop = asyncio.get_running_loop()
+        started_at = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: started_at + self._now_ms / 1000)
+        # the pump sends nothing while the clock is held, and the session starts sending now
+        session._connected = False
+        session._input_buf.clear()
+        session._input_sent_until = started_at
+
+    def say(self, duration_ms: int, word: int) -> None:
+        frame = _caller(duration_ms, word % 32767 + 1)
+        self.said += frame.data.tobytes()
+        self.session.encode(frame)
+
+    def tick(self) -> list[bytes]:
+        frames = self.session._take_caller_audio()
+        for data in frames:
+            self._sent_frames += 1
+            if data != bytes(_FRAME_BYTES):
+                self.heard += data
+        # at the moment of sending, before the time of this tick passes
+        self.most_ahead_ms = max(self.most_ahead_ms, self._sent_frames * 20 - self._now_ms)
+        self._now_ms += 20
+        return frames
+
+    def stall(self, ms: int) -> None:
+        """The event loop is busy: time passes without a tick."""
+        self._now_ms += ms
+
+
+async def test_caller_audio_on_time_is_sent_one_frame_every_tick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """https://github.com/livekit/agents/pull/9556"""
+    async with _session(_Fish()) as (session, _, _):
+        with monkeypatch.context() as patch:
+            sent = _Sent(session, patch)
+            for word in range(500):
+                sent.say(20, word)
+                assert sent.tick() == [_caller(20, word + 1).data.tobytes()]
+
+
+async def test_time_the_sent_audio_reaches_does_not_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    """https://github.com/livekit/agents/pull/9556"""
+    async with _session(_Fish()) as (session, _, _):
+        with monkeypatch.context() as patch:
+            sent = _Sent(session, patch)
+            started_at = session._input_sent_until
+            for word in range(500):
+                sent.say(20, word)
+                sent.tick()
+            # over a long call the smallest error in each frame adds up
+            assert session._input_sent_until - started_at == pytest.approx(10.0, abs=1e-6)
+
+
+async def test_silence_sent_for_late_audio_is_taken_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Silence sent in place of late audio is taken back from the ticks after it caught up.
+
+    https://github.com/livekit/agents/pull/9556
+    """
+    silence = bytes(_FRAME_BYTES)
+    async with _session(_Fish()) as (session, _, _):
+        with monkeypatch.context() as patch:
+            sent = _Sent(session, patch)
+            # three frames come late: silence goes out in their place, then they do as well
+            assert [sent.tick() for _ in range(3)] == [[silence]] * 3
+            sent.say(60, 0)
+            frames = 0
+            for _ in range(100):
+                sent.say(20, 0)
+                frames += len(sent.tick())
+            assert frames == 102
+
+            # the next late frames need no silence: the two extra frames cover them
+            last = _caller(20, 1).data.tobytes()
+            assert [sent.tick() for _ in range(4)] == [[last], [], [], [silence]]
+
+
+async def test_a_caller_after_a_busy_event_loop_is_heard_whole_then_silence_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """https://github.com/livekit/agents/pull/9556"""
+    silence = bytes(_FRAME_BYTES)
+    async with _session(_Fish()) as (session, _, _):
+        with monkeypatch.context() as patch:
+            sent = _Sent(session, patch)
+            for word in range(350):
+                sent.say(20, word)
+                if word % 125 == 124:
+                    # nothing runs for 240 ms: what the caller says meanwhile arrives at once
+                    sent.stall(240)
+                    for later in range(12):
+                        sent.say(20, word * 100 + later)
+                sent.tick()
+            # the caller goes quiet: what waits goes out, then silence, on every tick
+            tail = [sent.tick() for _ in range(40)]
+
+    assert sent.heard + session._input_buf == sent.said
+    assert all(len(frames) == 1 for frames in tail[-20:])
+    assert tail[-1] == [silence]
+    assert sent.most_ahead_ms <= 300
+
+
+# When two LiveKit rooms delivered their 50 ms frames: a digit (base 36) for the 20 ms ticks from
+# one frame to the next, recorded where the plugin gets them. 15 s of a 10 minute call each, the
+# part that puts as much audio ahead of the clock as the whole call does.
+_ROOM_ARRIVALS = [
+    # fmt: off
+    "2503233313403254035014304132324340333032f0000123414125032322334032323413403"
+    "344035031350340334033402323416013232423403331234230323424033340603402440241"
+    "332403250323232323403341505040323440332240333350143140323234213241324132323"
+    "343041423403323403323240344034034050323232603403313232323232424032323232323",
+    "412232333124503124403350312440350224503240412450314231243232314304404304403"
+    "323234122242322234304403505050241e00003034240421343034240423124403350314231"
+    "245031245031245040323325040324503142403341234123312422341421340342314240341"
+    "232245032403404404402245031424044023422404134045040342133325032403422340404",
+    # fmt: on
+]
+
+
+@pytest.mark.parametrize("gaps", _ROOM_ARRIVALS, ids=["room0", "room1"])
+async def test_caller_audio_of_a_real_room_is_sent_whole_and_in_time(
+    monkeypatch: pytest.MonkeyPatch, gaps: str
+) -> None:
+    """Fish Audio reads at the pace of speech: what is ahead of it for good is delay for good.
+
+    https://github.com/livekit/agents/pull/9556
+    """
+    async with _session(_Fish()) as (session, _, _):
+        with monkeypatch.context() as patch:
+            sent = _Sent(session, patch)
+            # again and again, so that what is ahead has time to add up
+            for word, ticks in enumerate(gaps * 3):
+                sent.say(50, word)
+                for _ in range(int(ticks, 36)):
+                    sent.tick()
+
+    assert sent.most_ahead_ms <= 300
+    # every word once and in order
+    assert sent.heard + session._input_buf == sent.said
+
+
 # -- turns and replies -------------------------------------------------------------------
 
 
