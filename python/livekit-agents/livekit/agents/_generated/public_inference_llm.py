@@ -6,6 +6,7 @@ from __future__ import annotations
 from .facades_inference_llm import GatewayLLMStream as GatewayLLMStream
 from .inference_llm import (
     DeepSeekModels as DeepSeekModels,
+    FishAudioRealtimeModels as FishAudioRealtimeModels,
     GoogleModels as GoogleModels,
     KimiModels as KimiModels,
     LLMModels as LLMModels,
@@ -33,6 +34,7 @@ __all__: list[str] = [
     "LLMModels",
     "OpenAIRealtimeModels",
     "XAIRealtimeModels",
+    "FishAudioRealtimeModels",
     "RealtimeModels",
     "ProviderEndpoint",
     "ChatCompletionOptions",

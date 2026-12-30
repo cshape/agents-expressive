@@ -568,12 +568,23 @@ pub enum RealtimeXaiModel {
 #[crate::host(record(
     module = "inference_llm",
     path = "livekit.agents.inference.llm",
+    name = "FishAudioRealtimeModels"
+))]
+pub enum RealtimeFishAudioModel {
+    #[host(rename = "fishaudio/realtime-1-mini")]
+    Realtime1Mini,
+}
+
+#[crate::host(record(
+    module = "inference_llm",
+    path = "livekit.agents.inference.llm",
     name = "RealtimeModels",
     transparent
 ))]
 pub enum RealtimeModel {
     OpenAi(RealtimeOpenAiModel),
     Xai(RealtimeXaiModel),
+    FishAudio(RealtimeFishAudioModel),
 }
 
 // Local models and request scheduling.

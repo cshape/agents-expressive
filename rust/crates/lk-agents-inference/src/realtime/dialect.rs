@@ -360,6 +360,21 @@ pub const FISH_AUDIO: Dialect = Dialect {
     ..OPENAI
 };
 
+/// Fish Audio's Realtime API through LiveKit Inference (`fishaudio/realtime-1-mini`): the
+/// gateway's auth, URL and errors, Fish's session and the way its server answers.
+pub const FISH_AUDIO_INFERENCE: Dialect = Dialect {
+    provider: INFERENCE.provider,
+    provider_label: INFERENCE.provider_label,
+    vendor: INFERENCE.vendor,
+    default_base_url: INFERENCE.default_base_url,
+    api_key_env: INFERENCE.api_key_env,
+    default_model: "fishaudio/realtime-1-mini",
+    extra_fatal_codes: INFERENCE.extra_fatal_codes,
+    // The gateway answers the handshake, not Fish.
+    refusal_code_header: None,
+    ..FISH_AUDIO
+};
+
 /// The provider's name.
 impl std::fmt::Display for Dialect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -207,3 +207,49 @@ async def test_a_tool_result_is_answered_by_the_server_alone() -> None:
     assert output["type"] == "function_call_output"
     assert output["call_id"] == call_id
     assert peer.sent("response.create") == []
+
+
+async def test_livekit_inference_speaks_fish_through_the_gateway() -> None:
+    """``fishaudio/realtime-1-mini`` through LiveKit Inference: the gateway's signed connection,
+    Fish's session and Fish's way of answering tool results."""
+    from livekit.agents import inference
+
+    assert inference.llm.is_realtime_model("fishaudio/realtime-1-mini")
+    peer = _FishPeer()
+    app = web.Application()
+    app.router.add_get("/v1/realtime", peer.handle)
+    async with TestServer(app) as server, http.open():
+        model = inference.RealtimeModel(
+            "fishaudio/realtime-1-mini",
+            api_key="APIkey",
+            api_secret="secret",
+            base_url=str(server.make_url("/v1")),
+            conn_options=OPTIONS,
+        )
+        capabilities = model.capabilities
+        session = await _start(peer, model)
+        await until(lambda: peer.sent("session.update"), "the session is configured")
+        await session.aclose()
+
+    assert capabilities.auto_tool_reply_generation is True
+    assert capabilities.per_response_tool_choice is False
+    assert peer.query == {"model": "fishaudio/realtime-1-mini"}
+    assert peer.headers["Authorization"].startswith("Bearer ey")  # the gateway's JWT
+    first = peer.sent("session.update")[0]["session"]
+    assert first["fish"] == {"clock": "wall"}
+    assert first["audio"]["input"]["turn_detection"] == {"type": "semantic_vad"}
+    assert first["audio"]["input"]["transcription"] == {}
+    assert "voice" not in first["audio"]["output"]
+    assert not {"model", "max_output_tokens", "tracing", "tool_choice"} & set(first)
+
+
+def test_the_model_string_resolves_to_the_inference_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from livekit.agents import inference
+
+    monkeypatch.setenv("LIVEKIT_API_KEY", "APIkey")
+    monkeypatch.setenv("LIVEKIT_API_SECRET", "secret")
+    model = inference.llm.llm_from_model_string("fishaudio/realtime-1-mini")
+
+    assert isinstance(model, inference.RealtimeModel)
+    assert model.model == "fishaudio/realtime-1-mini"
+    assert model.capabilities.auto_tool_reply_generation is True

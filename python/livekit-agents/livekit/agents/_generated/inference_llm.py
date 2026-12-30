@@ -38,9 +38,12 @@ OpenAIRealtimeModels: TypeAlias = Literal["openai/gpt-realtime", "openai/gpt-rea
 XAIRealtimeModels: TypeAlias = Literal["xai/grok-voice", "xai/grok-voice-latest", "xai/grok-voice-think-fast-2.0"]
 
 
+FishAudioRealtimeModels: TypeAlias = Literal["fishaudio/realtime-1-mini"]
+
+
 LLMModels: TypeAlias = (
     OpenAIModels | GoogleModels | KimiModels | DeepSeekModels | ZAIModels | XAIModels
 )
 
 
-RealtimeModels: TypeAlias = OpenAIRealtimeModels | XAIRealtimeModels
+RealtimeModels: TypeAlias = OpenAIRealtimeModels | XAIRealtimeModels | FishAudioRealtimeModels

@@ -205,6 +205,7 @@ class TurnDetector(rtc.EventEmitter[Literal["metrics_collected"]]):
 from .llm import (  # noqa: E402
     LLM,
     DuplexModels,
+    FishAudioRealtimeModels,
     LLMModels,
     LLMStream,
     OpenAIRealtimeModels,
@@ -253,5 +254,6 @@ __all__ = [
     "RealtimeModels",
     "OpenAIRealtimeModels",
     "XAIRealtimeModels",
+    "FishAudioRealtimeModels",
 ]
 __all__ += _public.__all__

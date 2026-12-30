@@ -14,7 +14,9 @@ use lk_agents_net::task::TokioSpawner;
 
 use super::session::{Auth, Connect, OpenAIRealtime};
 use super::wire::Azure;
-use crate::realtime::dialect::{AZURE_VENDOR, Dialect, OPENAI, SessionShape, UNKNOWN_VENDOR};
+use crate::realtime::dialect::{
+    AZURE_VENDOR, Dialect, FISH_AUDIO_INFERENCE, OPENAI, SessionShape, UNKNOWN_VENDOR,
+};
 use crate::realtime::machine::{OptionsPatch, SessionOptions, transcription};
 use lk_agents_net::env::ProcessEnv;
 
@@ -118,15 +120,20 @@ fn build(env: &ProcessEnv, config: Config) -> Result<OpenAIRealtime, RealtimeCon
     let vendor = vendor(&config, named.as_ref());
     let dialect = named.unwrap_or_else(|| Dialect::for_base_url(&base_url));
     let is_inference = dialect.provider == RealtimeProvider::Inference;
+    let model = config.model.as_deref().unwrap_or(dialect.default_model);
+    let model_provider = model
+        .split_once('/')
+        .and_then(|(provider, _)| RealtimeProvider::from_wire(provider))
+        .unwrap_or(dialect.provider);
+    let dialect = through_gateway(dialect, model_provider);
     let mut opts = SessionOptions::from_dialect(&dialect, false);
     if let Some(model) = config.model {
         opts.model = model;
     }
-    let model_provider = opts
-        .model
-        .split_once('/')
-        .and_then(|(provider, _)| RealtimeProvider::from_wire(provider))
-        .unwrap_or(dialect.provider);
+    if dialect.session_shape == SessionShape::FishAudio && is_inference {
+        // as the plugin gives it: on, the model the server's
+        opts.transcription = Some(AudioTranscription { model: None, language: None, prompt: None });
+    }
     if is_inference && model_provider == RealtimeProvider::Xai {
         let xai = Dialect::of(RealtimeProvider::Xai);
         opts.transcription = xai.default_transcription_model.map(transcription);
@@ -198,6 +205,19 @@ fn build(env: &ProcessEnv, config: Config) -> Result<OpenAIRealtime, RealtimeCon
         native = native.with_label(label);
     }
     Ok(native)
+}
+
+/// The dialect a LiveKit Inference model speaks: Fish Audio's protocol differs from OpenAI's in
+/// what the session carries and how the server answers, so its models take Fish's dialect with the
+/// gateway's auth and errors. Other dialects, and the gateway's other models, are unchanged.
+fn through_gateway(dialect: Dialect, model_provider: RealtimeProvider) -> Dialect {
+    if dialect.provider == RealtimeProvider::Inference
+        && model_provider == RealtimeProvider::FishAudio
+    {
+        FISH_AUDIO_INFERENCE
+    } else {
+        dialect
+    }
 }
 
 /// The `fish` block as sent: the language a normalized BCP-47 tag, since the server drops one it
@@ -318,7 +338,7 @@ impl OpenAIRealtimeModel for OpenAIRealtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::realtime::dialect::{FISH_AUDIO, XAI};
+    use crate::realtime::dialect::{FISH_AUDIO, INFERENCE, XAI};
     use lk_agents_abi::llm::realtime_options::{
         AzureDeepNoiseSuppression, AzureVoice, NoiseReductionType, RetentionRatio, ServerVad,
         TruncationStrategy,
@@ -403,6 +423,30 @@ mod tests {
                 None
             ),
             "wss://api.fish.audio/v1/realtime?model=realtime-1-mini"
+        );
+    }
+
+    // Catches: `fishaudio/realtime-1-mini` through LiveKit Inference sent OpenAI's session (Fish
+    // drops fields it does not read and would get no `fish` block), asking for a reply after each
+    // tool result, or losing the gateway's auth and errors.
+    #[test]
+    fn fish_through_the_gateway_speaks_fish_with_the_gateways_auth() {
+        let via = through_gateway(INFERENCE, RealtimeProvider::FishAudio);
+        assert_eq!(via.provider, RealtimeProvider::Inference);
+        assert_eq!(via.session_shape, SessionShape::FishAudio);
+        assert!(via.server_cuts_interrupted_replies && via.anchor_root_at_tail);
+        assert_eq!(via.caps.auto_tool_reply_generation, Some(true));
+        assert_eq!(via.extra_fatal_codes, INFERENCE.extra_fatal_codes);
+        assert_eq!(via.default_base_url, INFERENCE.default_base_url);
+        assert_eq!(via.refusal_code_header, None);
+        for other in [RealtimeProvider::Openai, RealtimeProvider::Xai, RealtimeProvider::Inference]
+        {
+            assert_eq!(through_gateway(INFERENCE, other).session_shape, SessionShape::Openai);
+        }
+        // Fish's own endpoint keeps its dialect
+        assert_eq!(
+            through_gateway(FISH_AUDIO, RealtimeProvider::FishAudio).provider,
+            RealtimeProvider::FishAudio
         );
     }
 
