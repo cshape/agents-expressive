@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestServer
 from livekit.agents import Agent, APIConnectOptions, VoiceSession, http, llm
 from livekit.agents.llm.openai_protocol import SemanticVad
 from livekit.plugins import fishaudio
+from livekit.plugins.fishaudio import __version__
 from tests.fakes import FakeAudioOutput, until
 
 OPTIONS = APIConnectOptions(max_retry=3, retry_interval=0.01, connect_timeout=1, read_timeout=1)
@@ -123,6 +124,7 @@ async def test_the_session_carries_the_fish_settings() -> None:
 
     assert peer.query == {"model": "realtime-1-mini"}
     assert peer.headers["Authorization"] == "Bearer fake"
+    assert peer.headers["User-Agent"] == f"livekit-plugins-fishaudio/{__version__}"
     first = peer.sent("session.update")[0]["session"]
     assert first["type"] == "realtime"
     assert first["audio"]["input"]["turn_detection"] == {"type": "semantic_vad"}

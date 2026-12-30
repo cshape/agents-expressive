@@ -47,6 +47,8 @@ pub struct Connect {
     pub azure: Option<Azure>,
     pub auth: Auth,
     pub conn: ApiConnectOptions,
+    /// The handshake's `User-Agent` when the provider class names itself; the process's otherwise.
+    pub user_agent: Option<String>,
 }
 
 impl Connect {
@@ -57,7 +59,12 @@ impl Connect {
             azure: None,
             auth: Auth::Bearer(api_key.into()),
             conn: ApiConnectOptions::default(),
+            user_agent: None,
         }
+    }
+
+    fn user_agent(&self) -> String {
+        self.user_agent.clone().unwrap_or_else(lk_agents_net::job_identity::user_agent)
     }
 
     pub fn shape(&self, dialect: &Dialect) -> WireShape {
@@ -73,13 +80,13 @@ impl Connect {
         Ok(match &self.auth {
             Auth::Bearer(key) => {
                 let mut headers = Headers::new();
-                headers.insert("User-Agent", lk_agents_net::job_identity::user_agent());
+                headers.insert("User-Agent", self.user_agent());
                 headers.insert("Authorization", format!("Bearer {key}"));
                 headers
             }
             Auth::Azure { api_key, entra_token } => {
                 let mut h = Headers::new();
-                h.insert("User-Agent", lk_agents_net::job_identity::user_agent());
+                h.insert("User-Agent", self.user_agent());
                 if let Some(token) = entra_token {
                     h.insert("Authorization", format!("Bearer {token}"));
                 }

@@ -9,8 +9,8 @@ use std::time::Duration;
 use lk_agents_abi::Maybe;
 use lk_agents_abi::llm::realtime_options::{AzureVoice, AzureVoiceType, Voice};
 use lk_agents_inference::realtime::openai::{
-    AudioDelta, Auth, Azure, Connect, Event, GenerationCreated, INFERENCE, OPENAI, OpenAIRealtime,
-    OptionsPatch, SeqIds, VOICE_LIVE, XAI,
+    AudioDelta, Auth, Azure, Connect, Event, FISH_AUDIO, GenerationCreated, INFERENCE, OPENAI,
+    OpenAIRealtime, OptionsPatch, SeqIds, VOICE_LIVE, XAI,
 };
 use lk_agents_inference::testkit::{FakeWs, NoImages, text};
 use lk_agents_net::clock::RealClock;
@@ -342,6 +342,7 @@ async fn azure_gets_its_url_and_header_for_every_credential() {
                 entra_token: entra_token.map(str::to_owned),
             },
             conn: Default::default(),
+            user_agent: None,
         };
         let session = model(ws.clone(), OPENAI).with_connect(connect).session(false).await;
 
@@ -369,6 +370,25 @@ async fn azure_gets_its_url_and_header_for_every_credential() {
     }
 }
 
+// Catches: a provider class's own User-Agent (Fish counts its plugin's traffic by it) replaced by
+// the process's on the handshake.
+#[tokio::test]
+async fn a_provider_that_names_itself_sends_its_user_agent() {
+    let ws = Arc::new(FakeWs::new(vec![]).keep_open());
+    let connect = Connect {
+        user_agent: Some("livekit-plugins-fishaudio/2.0.0".into()),
+        ..Connect::openai("fish-key", FISH_AUDIO.default_base_url)
+    };
+    let session = model(ws.clone(), FISH_AUDIO).with_connect(connect).session(false).await;
+
+    frames(&ws, 1).await;
+    let (url, headers) = ws.last_connect().unwrap();
+    assert_eq!(url, "wss://api.fish.audio/v1/realtime?model=realtime-1-mini");
+    assert_eq!(headers.get("User-Agent"), Some("livekit-plugins-fishaudio/2.0.0"));
+    assert_eq!(headers.get("Authorization"), Some("Bearer fish-key"));
+    session.aclose().await;
+}
+
 // Catches: the beta protocol applied to the machine but not the socket. Voice Live takes the Azure
 // URL and key, its model as the `model` query parameter, and rejects the GA session shape.
 #[tokio::test]
@@ -381,6 +401,7 @@ async fn voice_live_connects_through_azure_and_sends_the_beta_session() {
         azure: Some(Azure { deployment: Some("gpt-realtime".into()) }),
         auth: Auth::Azure { api_key: Some("az-key".into()), entra_token: None },
         conn: Default::default(),
+        user_agent: None,
     };
     let realtime = model(ws.clone(), VOICE_LIVE).with_connect(connect);
     realtime.update_options(OptionsPatch {
@@ -429,6 +450,7 @@ async fn livekit_inference_signs_each_connection_and_drops_the_session_model() {
             inference_class: Some(String::new()),
         },
         conn: Default::default(),
+        user_agent: None,
     };
     let realtime = model(ws.clone(), INFERENCE).with_connect(connect);
     let session = realtime.session(false).await;

@@ -15,6 +15,7 @@ from livekit.agents.types import NOT_GIVEN, APIConnectOptions, NotGivenOr
 from livekit.agents.utils import is_given
 
 from ..models import RealtimeClock, RealtimeModels
+from ..tts import USER_AGENT
 
 DEFAULT_MODEL: RealtimeModels = "realtime-1-mini"
 
@@ -24,6 +25,8 @@ class RealtimeModel(OpenAIProtocolModel):
 
     _dialect = "fishaudio"
     _provider_label = "livekit.plugins.fishaudio.realtime.realtime_model.RealtimeModel"
+    # Fish Audio attributes the plugin's traffic by it, as on its other sockets
+    _user_agent = USER_AGENT
 
     def __init__(
         self,

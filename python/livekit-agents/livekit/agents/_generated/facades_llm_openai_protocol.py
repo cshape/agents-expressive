@@ -36,14 +36,15 @@ if TYPE_CHECKING:
 class OpenAIProtocolModel(_core.OpenAIRealtimeModel, RealtimeModel):
     """A realtime model over the OpenAI Realtime protocol, whose sessions run in the core: OpenAI,
     Azure OpenAI and every provider speaking it. A provider subclass sets `_dialect`,
-    `_provider_label` (the name logs and metrics give it), for LiveKit Inference `_gateway`, and
-    for Fish Audio `_fish`.
+    `_provider_label` (the name logs and metrics give it), for LiveKit Inference `_gateway`, for
+    Fish Audio `_fish`, and `_user_agent` when its handshake names the plugin.
     """
 
     _dialect: RealtimeProvider | None = None
     _provider_label: str | None = None
     _gateway: InferenceGateway | None = None
     _fish: FishAudioSession | None = None
+    _user_agent: str | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -127,6 +128,7 @@ class OpenAIProtocolModel(_core.OpenAIRealtimeModel, RealtimeModel):
             label=self._provider_label,
             gateway=self._gateway,
             fish=self._fish,
+            user_agent=self._user_agent,
         )
         RealtimeModel.__init__(self, capabilities=self.capabilities)
 

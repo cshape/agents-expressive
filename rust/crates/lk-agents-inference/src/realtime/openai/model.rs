@@ -37,6 +37,7 @@ struct Config {
     label: Option<String>,
     gateway: Option<InferenceGateway>,
     fish: Option<FishAudioSession>,
+    user_agent: Option<String>,
 }
 
 /// The caller's key and base URL, with the environment's defaults: Azure OpenAI's when Azure is
@@ -180,6 +181,7 @@ fn build(env: &ProcessEnv, config: Config) -> Result<OpenAIRealtime, RealtimeCon
         azure: is_azure.then_some(Azure { deployment: config.azure_deployment }),
         auth,
         conn: config.conn_options,
+        user_agent: config.user_agent,
     };
     let runtime = (env.runtime)().map_err(ApiError::from)?;
     let mut native = OpenAIRealtime::new(
@@ -236,6 +238,7 @@ impl OpenAIRealtimeModel for OpenAIRealtime {
         label: Option<String>,
         gateway: Option<InferenceGateway>,
         fish: Option<FishAudioSession>,
+        user_agent: Option<String>,
     ) -> Result<Self, RealtimeConfigurationError> {
         let options = OptionsPatch {
             voice: Maybe::NotGiven,
@@ -267,6 +270,7 @@ impl OpenAIRealtimeModel for OpenAIRealtime {
                 label,
                 gateway,
                 fish,
+                user_agent,
             },
         )
     }

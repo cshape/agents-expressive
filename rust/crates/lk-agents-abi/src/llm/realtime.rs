@@ -841,9 +841,9 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
     /// and base URL fall back to the dialect's environment: for Azure (`azure_deployment` or
     /// `entra_token`), `AZURE_OPENAI_API_KEY` and `{azure_endpoint}/openai`, `azure_endpoint`
     /// else `AZURE_OPENAI_ENDPOINT`; for OpenAI, `OPENAI_API_KEY` and `OPENAI_BASE_URL`, else
-    /// OpenAI's. `dialect`, `label`, `gateway` and `fish` are the provider class's own. One
-    /// instance serves every job it is handed to; a LiveKit Inference connection carries the
-    /// identity of the job it runs for.
+    /// OpenAI's. `dialect`, `label`, `gateway`, `fish` and `user_agent` (the handshake's, the
+    /// process's own when `None`) are the provider class's own. One instance serves every job it
+    /// is handed to; a LiveKit Inference connection carries the identity of the job it runs for.
     #[host(init)]
     #[allow(
         clippy::too_many_arguments,
@@ -874,6 +874,7 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
         #[host(default = None)] label: Option<String>,
         #[host(default = None)] gateway: Option<InferenceGateway>,
         #[host(default = None)] fish: Option<FishAudioSession>,
+        #[host(default = None)] user_agent: Option<String>,
     ) -> Result<Self, RealtimeConfigurationError>;
     #[host(getter)]
     fn provider(&self) -> String;
@@ -903,8 +904,8 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
 
 /// A realtime model over the OpenAI Realtime protocol, whose sessions run in the core: OpenAI,
 /// Azure OpenAI and every provider speaking it. A provider subclass sets `_dialect`,
-/// `_provider_label` (the name logs and metrics give it), for LiveKit Inference `_gateway`, and
-/// for Fish Audio `_fish`.
+/// `_provider_label` (the name logs and metrics give it), for LiveKit Inference `_gateway`, for
+/// Fish Audio `_fish`, and `_user_agent` when its handshake names the plugin.
 #[crate::host(facade(
     path = "livekit.agents.llm.openai_protocol",
     extended,
@@ -918,7 +919,8 @@ pub trait OpenAIRealtimeModel: Send + Sync + Sized + 'static {
         dialect = "self._dialect",
         label = "self._provider_label",
         gateway = "self._gateway",
-        fish = "self._fish"
+        fish = "self._fish",
+        user_agent = "self._user_agent"
     )
 ))]
 pub trait OpenAIRealtimeModelFacade {

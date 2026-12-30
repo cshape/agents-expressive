@@ -16,7 +16,9 @@ mod tests;
 pub mod wire;
 mod writer;
 
-pub use super::{Dialect, INFERENCE, OPENAI, OptionsPatch, SessionOptions, VOICE_LIVE, XAI};
+pub use super::{
+    Dialect, FISH_AUDIO, INFERENCE, OPENAI, OptionsPatch, SessionOptions, VOICE_LIVE, XAI,
+};
 pub use lk_agents_abi::llm::realtime::{AudioDelta, Event, GenerationCreated};
 pub use session::{Auth, Connect, OpenAIRealtime, OpenAIRealtimeSession};
 pub use wire::{Azure, RandomIds, SeqIds};

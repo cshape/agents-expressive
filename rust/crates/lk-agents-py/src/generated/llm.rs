@@ -2522,10 +2522,10 @@ impl OpenAIRealtimeModel {
     /// and base URL fall back to the dialect's environment: for Azure (`azure_deployment` or
     /// `entra_token`), `AZURE_OPENAI_API_KEY` and `{azure_endpoint}/openai`, `azure_endpoint`
     /// else `AZURE_OPENAI_ENDPOINT`; for OpenAI, `OPENAI_API_KEY` and `OPENAI_BASE_URL`, else
-    /// OpenAI's. `dialect`, `label`, `gateway` and `fish` are the provider class's own. One
-    /// instance serves every job it is handed to; a LiveKit Inference connection carries the
-    /// identity of the job it runs for.
-    #[pyo3(signature = (*, model = None, voice = None, modalities = None, tool_choice = crate::py_values::Omittable::NOT_GIVEN, base_url = None, input_audio_transcription = crate::py_values::Omittable::NOT_GIVEN, input_audio_noise_reduction = crate::py_values::Omittable::NOT_GIVEN, turn_detection = crate::py_values::Omittable::NOT_GIVEN, speed = crate::py_values::Omittable::NOT_GIVEN, tracing = crate::py_values::Omittable::NOT_GIVEN, truncation = crate::py_values::Omittable::NOT_GIVEN, reasoning = crate::py_values::Omittable::NOT_GIVEN, max_response_output_tokens = crate::py_values::Omittable::NOT_GIVEN, api_key = None, azure_deployment = None, azure_endpoint = None, entra_token = None, max_session_duration = crate::py_values::Omittable::NOT_GIVEN, conn_options = None, dialect = None, label = None, gateway = None, fish = None))]
+    /// OpenAI's. `dialect`, `label`, `gateway`, `fish` and `user_agent` (the handshake's, the
+    /// process's own when `None`) are the provider class's own. One instance serves every job it
+    /// is handed to; a LiveKit Inference connection carries the identity of the job it runs for.
+    #[pyo3(signature = (*, model = None, voice = None, modalities = None, tool_choice = crate::py_values::Omittable::NOT_GIVEN, base_url = None, input_audio_transcription = crate::py_values::Omittable::NOT_GIVEN, input_audio_noise_reduction = crate::py_values::Omittable::NOT_GIVEN, turn_detection = crate::py_values::Omittable::NOT_GIVEN, speed = crate::py_values::Omittable::NOT_GIVEN, tracing = crate::py_values::Omittable::NOT_GIVEN, truncation = crate::py_values::Omittable::NOT_GIVEN, reasoning = crate::py_values::Omittable::NOT_GIVEN, max_response_output_tokens = crate::py_values::Omittable::NOT_GIVEN, api_key = None, azure_deployment = None, azure_endpoint = None, entra_token = None, max_session_duration = crate::py_values::Omittable::NOT_GIVEN, conn_options = None, dialect = None, label = None, gateway = None, fish = None, user_agent = None))]
     fn __init__(
         slf: &Bound<'_, Self>,
         py: Python<'_>,
@@ -2552,6 +2552,7 @@ impl OpenAIRealtimeModel {
         label: ::std::option::Option<::std::string::String>,
         gateway: Option<Bound<'_, PyAny>>,
         fish: Option<Bound<'_, PyAny>>,
+        user_agent: ::std::option::Option<::std::string::String>,
     ) -> PyResult<()> {
         crate::py_calls::check_pid()?;
         let once = || {
@@ -2685,7 +2686,7 @@ impl OpenAIRealtimeModel {
                 crate::generated::records::realtime_options::fish_audio_session_from_py(v.as_any())
             })
             .transpose()?;
-        let out = crate::py_calls::detached(py, || <OpenAIRealtimeModelImpl as ::lk_agents_abi::llm::realtime::OpenAIRealtimeModel>::new(&env, model, voice, modalities, tool_choice, base_url, input_audio_transcription, input_audio_noise_reduction, turn_detection, speed, tracing, truncation, reasoning, max_response_output_tokens, api_key, azure_deployment, azure_endpoint, entra_token, max_session_duration, conn_options, dialect, label, gateway, fish)).map_err(|e: ::lk_agents_abi::llm::realtime::RealtimeConfigurationError| <::lk_agents_abi::llm::realtime::RealtimeConfigurationError as crate::py_errors::HostException>::to_py_err(&e))?;
+        let out = crate::py_calls::detached(py, || <OpenAIRealtimeModelImpl as ::lk_agents_abi::llm::realtime::OpenAIRealtimeModel>::new(&env, model, voice, modalities, tool_choice, base_url, input_audio_transcription, input_audio_noise_reduction, turn_detection, speed, tracing, truncation, reasoning, max_response_output_tokens, api_key, azure_deployment, azure_endpoint, entra_token, max_session_duration, conn_options, dialect, label, gateway, fish, user_agent)).map_err(|e: ::lk_agents_abi::llm::realtime::RealtimeConfigurationError| <::lk_agents_abi::llm::realtime::RealtimeConfigurationError as crate::py_errors::HostException>::to_py_err(&e))?;
         slf.get().0.set(::std::sync::Arc::new(out)).map_err(|_| once())
     }
 
