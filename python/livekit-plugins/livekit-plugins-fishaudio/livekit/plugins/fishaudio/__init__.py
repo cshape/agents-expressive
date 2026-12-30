@@ -8,8 +8,16 @@ Environment variables used:
 
 from livekit.agents import Plugin
 
+from . import realtime
 from .log import logger
-from .models import LatencyMode, MP3Bitrate, OpusBitrate, OutputFormat, TTSModels
+from .models import (
+    ConverseLanguages,
+    LatencyMode,
+    MP3Bitrate,
+    OpusBitrate,
+    OutputFormat,
+    TTSModels,
+)
 from .tts import TTS
 from .version import __version__
 
@@ -20,6 +28,8 @@ __all__ = [
     "LatencyMode",
     "MP3Bitrate",
     "OpusBitrate",
+    "ConverseLanguages",
+    "realtime",
     "__version__",
 ]
 

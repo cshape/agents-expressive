@@ -2,6 +2,9 @@ from typing import Literal
 
 TTSModels = Literal["s1", "s2-pro", "s2.1-pro"]
 
+ConverseLanguages = Literal["en", "zh", "ja", "es", "pt", "fr", "de", "ko"]
+"""Languages the agent can speak in a Converse (Duplex API) conversation."""
+
 OutputFormat = Literal["wav", "pcm", "mp3", "opus"]
 
 LatencyMode = Literal["normal", "balanced", "low"]
