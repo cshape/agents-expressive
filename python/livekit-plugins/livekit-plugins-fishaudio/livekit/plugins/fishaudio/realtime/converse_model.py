@@ -20,17 +20,25 @@ from livekit.agents import (
     APIError,
     TokenUsage,
     llm,
+    stt,
     utils,
 )
 from livekit.agents.llm import duplex as llm_duplex
 from livekit.agents.llm.utils import remove_instructions
-from livekit.agents.metrics import Metadata, RealtimeModelMetrics
-from livekit.agents.types import NOT_GIVEN, NotGivenOr
+from livekit.agents.metrics import AgentMetrics, Metadata, RealtimeModelMetrics
+from livekit.agents.types import NOT_GIVEN, NotGiven, NotGivenOr
 from livekit.agents.utils import is_given
 
 from ..log import logger
 from ..models import ConverseLanguages
 from ..tts import DEFAULT_BASE_URL, USER_AGENT
+from .turn_transcriber import (
+    SilentSTTError,
+    TurnTranscriber,
+    can_transcribe_turns,
+    create_turn_transcriber,
+    same_words,
+)
 
 OwnSpeech = Literal["natural", "quiet"]
 
@@ -46,6 +54,9 @@ _MAX_INPUT_BUFFER_MS = 300
 _MAX_INPUT_BUFFER_BYTES = SAMPLE_RATE * 2 * _MAX_INPUT_BUFFER_MS // 1000
 # The same limit for audio waiting on a slow connection, so it cannot pile up behind a write.
 _MAX_UNSENT_AUDIO_FRAMES = _MAX_INPUT_BUFFER_MS // _FRAME_MS
+# An STT of the user's own can fail this often in a row before the session gives up on it, as
+# often as the framework lets one fail that it runs itself.
+_MAX_STT_FAILURES = 3
 # Caller audio that arrived late leaves the audio after it waiting. When this much has been
 # waiting at every tick of a window, one more frame is sent to catch up.
 _INPUT_CUSHION_BYTES = 2 * _FRAME_BYTES
@@ -140,6 +151,26 @@ class _Reply:
 
 
 @dataclass
+class _Transcript:
+    """What the user's own STT made of a turn."""
+
+    text: str
+    error: Exception | None = None
+
+
+@dataclass
+class _UntranscribedTurn:
+    """A turn Fish Audio committed, whose words the user's own STT is still working on."""
+
+    event: dict[str, Any]
+    transcript: asyncio.Task[_Transcript]
+    item_id: str
+    started_at: float | None
+    # False once the STT works on the audio of a new connection
+    is_on_this_connection: bool = True
+
+
+@dataclass
 class _Cut:
     """A reply the caller stopped, which resumes if their sound turns out not to be a turn."""
 
@@ -153,6 +184,7 @@ class ConverseModel(llm.DuplexModel):
         self,
         *,
         llm: llm.LLM | str,
+        stt: NotGivenOr[stt.STT | str] = NOT_GIVEN,
         voice: NotGivenOr[str] = NOT_GIVEN,
         language: NotGivenOr[ConverseLanguages | str] = NOT_GIVEN,
         own_speech: OwnSpeech = "natural",
@@ -185,6 +217,15 @@ class ConverseModel(llm.DuplexModel):
         Args:
             llm (llm.LLM | str): The LLM that writes the replies. A string names a LiveKit
                 Inference model, such as ``"google/gemma-4-31b-it"``.
+            stt (NotGivenOr[stt.STT | str]): An STT that transcribes the user in place of
+                Fish Audio, which still decides when the user's turns start and end. A string
+                names a LiveKit Inference model, such as ``"deepgram/flux-general"``. The STT
+                has to support ``recognize()``, or stream word timestamps; streaming is
+                faster. One that streams without interim results has to end its utterances
+                within about a second of silence, or the turn goes without its words. The
+                session gets no interim transcripts, and Fish Audio no longer tells asides
+                from turns: all speech is a turn, so ``answer_asides`` has no effect. Uses
+                Fish Audio's own transcription if unset.
             voice (NotGivenOr[str]): Fish Audio voice model ID. Uses Fish Audio's default
                 voice if unset.
             language (NotGivenOr[ConverseLanguages | str]): The language the agent speaks,
@@ -241,6 +282,8 @@ class ConverseModel(llm.DuplexModel):
 
         self._owns_llm = isinstance(llm, str)
         self._llm = _resolve_llm(llm)
+        self._owns_stt = isinstance(stt, str)
+        self._stt = None if isinstance(stt, NotGiven) else _resolve_stt(stt)
         self._opts = _ConverseOptions(
             voice=voice,
             language=language,
@@ -283,6 +326,8 @@ class ConverseModel(llm.DuplexModel):
             await session.aclose()
         if self._owns_llm:
             await self._llm.aclose()
+        if self._owns_stt and self._stt is not None:
+            await self._stt.aclose()
 
 
 def _resolve_llm(model: llm.LLM | str) -> llm.LLM:
@@ -293,6 +338,22 @@ def _resolve_llm(model: llm.LLM | str) -> llm.LLM:
     from livekit.agents import inference
 
     return inference.LLM(model)
+
+
+def _resolve_stt(model: stt.STT | str) -> stt.STT:
+    if isinstance(model, str):
+        from livekit.agents import inference
+
+        user_stt: stt.STT = inference.STT(model)
+    else:
+        user_stt = model
+
+    if not can_transcribe_turns(user_stt):
+        raise ValueError(
+            f"{user_stt.label} cannot transcribe Converse turns: the stt has to support "
+            "recognize(), or stream word timestamps and end utterances without being flushed"
+        )
+    return user_stt
 
 
 class ConverseSession(
@@ -369,6 +430,25 @@ class ConverseSession(
         self._aside_task: asyncio.Task[None] | None = None
         self._tasks = utils.aio.TaskSet()
 
+        # with an stt of the user's own, Fish Audio's turns come without their words
+        self._stt = duplex_model._stt
+        self._transcriber: TurnTranscriber | None = None
+        # the turn.eager whose words are being transcribed, and still stands
+        self._untranscribed_eager_id = ""
+        self._eager_transcripts: dict[str, asyncio.Task[_Transcript]] = {}
+        # committed turns whose words are not known yet, in the order they were said
+        self._untranscribed_turns: collections.deque[_UntranscribedTurn] = collections.deque()
+        self._commit_task: asyncio.Task[None] | None = None
+        self._stt_failures = 0
+        if self._stt is not None:
+            self._transcriber = create_turn_transcriber(
+                self._stt,
+                sample_rate=SAMPLE_RATE,
+                conn_options=self._opts.conn_options,
+                on_error=self._on_stt_error,
+            )
+            self._stt.on("metrics_collected", self._on_stt_metrics)
+
         self.on("error", self._on_session_error)
         self._tasks.spawn(self._pump_task(), name="fishaudio-converse-pump")
 
@@ -440,6 +520,10 @@ class ConverseSession(
         self._connected = False
         self._reset_replies("the session closed")
         await self._tasks.aclose()
+        if self._transcriber is not None:
+            await self._transcriber.aclose()
+        if self._stt is not None:
+            self._stt.off("metrics_collected", self._on_stt_metrics)
         self._audio_ch.close()
 
     # -- the socket --------------------------------------------------------------------
@@ -526,11 +610,18 @@ class ConverseSession(
         elif event_type == "turn.interim":
             self._on_turn_interim(message)
         elif event_type == "turn.eager":
-            self._on_turn_eager(message)
+            if self._transcriber is not None:
+                self._transcribe_eager(message)
+            else:
+                self._on_turn_eager(message)
         elif event_type == "turn.resumed":
             self._on_turn_resumed(message)
         elif event_type == "turn.committed":
-            self._on_turn_committed(message)
+            self._caller_heard_at = None
+            if self._transcriber is not None:
+                self._transcribe_committed(message)
+            else:
+                self._on_turn_committed(message)
         elif event_type == "turn.dropped":
             self._on_turn_dropped(message)
         elif event_type == "turn.backchannel":
@@ -561,6 +652,9 @@ class ConverseSession(
             "own_speech": self._opts.own_speech,
             "playback": {"delay_ms": self._opts.playback_delay_ms},
         }
+        if self._transcriber is not None:
+            frame["turns"]["transcription"] = False
+            frame["turns"]["interim"] = False
         if is_given(self._opts.backchannel_strength):
             frame["backchannel"] = {"strength": self._opts.backchannel_strength}
         if is_given(self._opts.voice):
@@ -593,6 +687,8 @@ class ConverseSession(
             # which keeps only the newest of it
             if self._connected and len(self._unsent_audio) < _MAX_UNSENT_AUDIO_FRAMES:
                 for chunk in self._take_caller_audio():
+                    if self._transcriber is not None:
+                        self._transcriber.push_audio(chunk)
                     packed = _pack({"type": "audio", "data": chunk})
                     self._unsent_audio.add(id(packed))
                     self.send_now(packed)
@@ -759,6 +855,8 @@ class ConverseSession(
         self._input_sent_until = asyncio.get_running_loop().time()
         # what the caller said while there was no session is not said to this one
         self._input_buf.clear()
+        if self._transcriber is not None:
+            self._transcriber.restart()
         self.report(llm_duplex.Ready())
 
     def _on_error(self, event: dict[str, Any]) -> None:
@@ -815,6 +913,7 @@ class ConverseSession(
 
     def _on_turn_resumed(self, event: dict[str, Any]) -> None:
         self._caller_heard_at = time.time()
+        self._drop_eager_transcripts()
         speculative = self._speculative
         if speculative is not None and speculative.eager_id == event.get("eager_id"):
             self._cancel_speculative()
@@ -823,11 +922,10 @@ class ConverseSession(
         turn_id = str(event.get("turn_id") or "")
         text = str(event.get("text") or "").strip()
         started_at = self._turn_started_at.pop(turn_id, None)
-        self._caller_heard_at = None
         if not text:
             # nothing was said after all, as with a dropped turn
             self._cancel_speculative()
-            self._resume_cut()
+            self._resume_cut_if_quiet()
             return
 
         if event.get("kind") == "aside":
@@ -873,9 +971,10 @@ class ConverseSession(
                 self._aside_task = self._tasks.spawn(self._release_asides_task())
             return
 
-        self._resume_cut()
+        self._resume_cut_if_quiet()
 
     def _on_turn_dropped(self, event: dict[str, Any]) -> None:
+        self._drop_eager_transcripts()
         self._turn_started_at.pop(str(event.get("turn_id") or ""), None)
         self._caller_heard_at = None
         # the sound was not a turn: nothing answers it, and a reply it stopped carries on
@@ -1037,6 +1136,133 @@ class ConverseSession(
         self._last_backchannel = ""
         self._turn_started_at = {}
         self._caller_heard_at = None
+        self._drop_eager_transcripts()
+        for turn in self._untranscribed_turns:
+            turn.is_on_this_connection = False
+
+    # -- transcribing turns with the user's own stt --------------------------------------
+
+    def _emit_error(self, error: Exception, *, recoverable: bool) -> None:
+        self.emit(
+            "error",
+            llm.RealtimeModelError(
+                timestamp=time.time(),
+                label=self._converse_model.label,
+                error=error,
+                recoverable=recoverable,
+            ),
+        )
+
+    def _on_stt_error(self, error: Exception) -> None:
+        if isinstance(error, SilentSTTError):
+            # the user may only have coughed, which is no reason to end the session
+            self._emit_error(error, recoverable=True)
+            return
+        self._stt_failures += 1
+        self._emit_error(error, recoverable=self._stt_failures <= _MAX_STT_FAILURES)
+
+    def _on_stt_metrics(self, metrics: AgentMetrics) -> None:
+        self.emit("metrics_collected", metrics)
+
+    async def _transcribe_turn(self, event: dict[str, Any]) -> _Transcript:
+        assert self._transcriber is not None
+        start_ms, end_ms = _turn_span(event)
+        try:
+            text = await self._transcriber.transcribe(start_ms, end_ms)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            # a failure only if the turn is committed: the user may go on talking
+            return _Transcript("", error=e)
+        return _Transcript(text)
+
+    def _committed_text(self, transcript: _Transcript) -> str:
+        if transcript.error is not None:
+            # the words of one turn are lost; the next one is a new request
+            self._on_stt_error(transcript.error)
+        return transcript.text
+
+    def _drop_eager_transcripts(self) -> None:
+        self._untranscribed_eager_id = ""
+        for transcript in self._eager_transcripts.values():
+            transcript.cancel()
+        self._eager_transcripts = {}
+
+    def _transcribe_eager(self, event: dict[str, Any]) -> None:
+        eager_id = str(event.get("eager_id") or "")
+        self._caller_heard_at = time.time()
+        # the words so far changed, so a reply written for the last eager turn is no use
+        self._cancel_speculative()
+        self._drop_eager_transcripts()
+        self._untranscribed_eager_id = eager_id
+        transcript = self._tasks.spawn(self._transcribe_turn(event))
+        self._eager_transcripts[eager_id] = transcript
+        self._tasks.spawn(self._eager_task(event, transcript))
+
+    async def _eager_task(
+        self, event: dict[str, Any], transcript_task: asyncio.Task[_Transcript]
+    ) -> None:
+        transcript = await transcript_task
+        if self._untranscribed_eager_id != event.get("eager_id"):
+            # the user went on talking, or the turn was committed in the meantime
+            return
+        self._untranscribed_eager_id = ""
+        if self._untranscribed_turns:
+            # a reply written now would not know of the turn before
+            return
+        self._on_turn_eager({**event, "text": transcript.text})
+
+    def _transcribe_committed(self, event: dict[str, Any]) -> None:
+        approved_id = str(event.get("approved_eager_id") or "")
+        transcript = self._eager_transcripts.pop(approved_id, None)
+        self._drop_eager_transcripts()
+
+        if transcript is not None and transcript.done() and not self._untranscribed_turns:
+            # right away: the held reply is already on its way, and has to be the framework's
+            # by the time its audio arrives
+            text = self._latest_text(event, self._committed_text(transcript.result()))
+            self._on_turn_committed({**event, "text": text})
+            return
+
+        if transcript is None:
+            transcript = self._tasks.spawn(self._transcribe_turn(event))
+        turn_id = str(event.get("turn_id") or "")
+        turn = _UntranscribedTurn(
+            event=event,
+            transcript=transcript,
+            item_id=self._item_id(turn_id),
+            started_at=self._turn_started_at.get(turn_id),
+        )
+        self._untranscribed_turns.append(turn)
+        if self._commit_task is None or self._commit_task.done():
+            self._commit_task = self._tasks.spawn(self._commit_turns_task())
+
+    async def _commit_turns_task(self) -> None:
+        while self._untranscribed_turns:
+            turn = self._untranscribed_turns[0]
+            text = self._committed_text(await turn.transcript)
+            self._untranscribed_turns.popleft()
+            if turn.is_on_this_connection:
+                text = self._latest_text(turn.event, text)
+                self._on_turn_committed({**turn.event, "text": text})
+            elif text:
+                # too late for a reply, but the user did say it
+                self._add_user_turn(turn.item_id, text, turn.started_at)
+
+    def _latest_text(self, event: dict[str, Any], text: str) -> str:
+        """The words of a committed turn, as the STT has corrected them since."""
+        assert self._transcriber is not None
+        start_ms, end_ms = _turn_span(event)
+        latest = self._transcriber.latest(start_ms, end_ms)
+        if latest is not None:
+            if not same_words(latest, text):
+                # the held reply answers the old words
+                self._cancel_speculative()
+            text = latest
+        self._transcriber.end_turn(end_ms)
+        if text:
+            self._stt_failures = 0
+        return text
 
     # -- writing replies ---------------------------------------------------------------
 
@@ -1250,6 +1476,12 @@ class ConverseSession(
             return
         self._finish_writing(reply)
 
+    def _resume_cut_if_quiet(self) -> None:
+        # an STT can take so long over a turn that the caller is already on the next one,
+        # which then decides what becomes of the reply
+        if self._caller_heard_at is None:
+            self._resume_cut()
+
     def _drop_cut(self) -> None:
         """Forget the reply the caller cut: it is not picked up again."""
         cut = self._cut
@@ -1275,8 +1507,10 @@ class ConverseSession(
             caller_may_commit = (
                 caller_heard_at is not None and time.time() - caller_heard_at < _CALLER_COMMIT_WAIT
             )
+            if caller_may_commit or self._untranscribed_turns:
+                continue
             # a reply written for an eager turn already has these words
-            if caller_may_commit or self._reply_in_flight() or self._speculative is not None:
+            if self._reply_in_flight() or self._speculative is not None:
                 continue
             if not self._held_asides:
                 return
@@ -1318,6 +1552,13 @@ class ConverseSession(
                 ),
             ),
         )
+
+
+def _turn_span(event: dict[str, Any]) -> tuple[int, int]:
+    """Where the turn is in the caller audio Fish Audio was sent, in milliseconds."""
+    start_ms = int(event.get("audio_start_ms") or 0)
+    end_ms = int(event.get("audio_end_ms") or 0)
+    return start_ms, end_ms
 
 
 def _error_kind(code: str) -> Literal["invalid_request", "quota", "server"]:
