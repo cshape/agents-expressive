@@ -194,3 +194,36 @@ fn a_reply_the_old_session_never_answered_is_asked_again_after_a_swap() {
     let handle = driver.activity.speech_scheduler.speech(speech).expect("the speech is kept");
     assert!(!handle.interrupted(), "the caller's speech is the one the new session answers");
 }
+
+/// The caller starting to speak while the model replies: a model that speaks over the caller
+/// decides itself whether that interrupts it, any other model is cut.
+fn speech_after_caller_starts(overlapping: bool) -> bool {
+    let mut driver = realtime_driver();
+    let rt = driver.activity.realtime_activity_mut().expect("a realtime activity");
+    rt.session.capabilities.turn_detection = true;
+    rt.session.capabilities.supports_overlapping_speech = overlapping;
+    rt.state.caps.turn_detection = true;
+    rt.state.caps.supports_overlapping_speech = overlapping;
+    let request =
+        Request::GenerateReply { instructions: None, tool_choice: None, read_back: false };
+    let speech = driver
+        .realtime_request(Ts::ZERO, request, None, None, VoiceRunParticipation::Outside)
+        .expect("a speech for the reply");
+    driver.settle_step();
+    let created =
+        rt::GenerationCreated { response_id: "resp-1".into(), req_id: Some("_rt_0002".into()) };
+    driver.on_realtime(Ts::ZERO, RealtimeWake::Event(Event::GenerationCreated(created)));
+    driver.settle_step();
+
+    let started = Event::InputSpeechStarted(rt::InputSpeechStarted {});
+    driver.on_realtime(Ts::ZERO, RealtimeWake::Event(started));
+    driver.settle_step();
+    let handle = driver.activity.speech_scheduler.speech(speech).expect("the speech is kept");
+    !handle.interrupted()
+}
+
+#[test]
+fn a_model_that_speaks_over_the_caller_is_not_cut_when_they_start() {
+    assert!(speech_after_caller_starts(true), "the model decides whether the caller interrupts");
+    assert!(!speech_after_caller_starts(false), "server speech is a barge-in for other models");
+}

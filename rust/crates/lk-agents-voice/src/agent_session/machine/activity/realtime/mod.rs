@@ -169,9 +169,17 @@ impl VoiceDriver {
                 self.commit_attributed_transcript(now, result.map(|()| None));
             }
             Event::InputSpeechStarted(_) => {
+                // A model that speaks over the caller while it detects turns decides itself
+                // whether the caller interrupts it: their speech is no barge-in here.
+                let overlapping = rt.session.capabilities.supports_overlapping_speech
+                    && rt.session.capabilities.turn_detection
+                    && !rt.turn_detection_disabled;
                 // A server-side barge-in is never a pause; a speech that forbids it keeps playing.
                 let eff = self.activity.audio_recognition.on_server(now, ServerSpeech::Started);
                 self.apply_recognition_effects(eff);
+                if overlapping {
+                    return;
+                }
                 if self.interrupt_all(now, false, InterruptCause::ByAudioActivity).is_err() {
                     self.record_trace(InterruptStep::ByAudioActivityRefused(
                         InterruptRefusal::NotAllowed,
