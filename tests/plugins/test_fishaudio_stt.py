@@ -424,3 +424,69 @@ def test_options_fish_audio_would_reject_are_refused() -> None:
     with pytest.raises(ValueError, match="between 3000 and 60000"):
         STT(api_key="key", silence_timeout_ms=1000)
     STT(api_key="key", turn_detection_mode="vad", silence_timeout_ms=1000)
+
+
+# Catches: the session's word that the agent speaks not reaching Fish Audio, or reaching it
+# repeated: an "mm-hm" over the agent then takes the turn and cuts the reply.
+async def test_the_agent_speaking_reaches_the_open_session_on_each_change(fish: WsPeer) -> None:
+    model = _model(fish)
+    stream = model.stream(conn_options=NO_RETRY)
+    stream.push_frame(_audio(20))
+    connection = await fish.connected()
+    await until(lambda: "audio" in _types(connection), "the audio arrives")
+
+    # as the session's core calls it
+    model._core_agent_speaking(True)
+    model._core_agent_speaking(True)
+    stream.push_frame(_audio(20))
+    model._core_agent_speaking(False)
+    await until(lambda: _types(connection).count("agent_speaking") == 2, "both changes")
+    stream.end_input()
+    await _events(stream)
+    await model.aclose()
+
+    told = [m for m in _sent(connection) if m["type"] == "agent_speaking"]
+    assert told == [
+        {"type": "agent_speaking", "speaking": True},
+        {"type": "agent_speaking", "speaking": False},
+    ]
+
+
+# Catches: a new Fish Audio session (a restart, the maximum duration, a new stream) assuming
+# the agent is silent while it still speaks.
+async def test_a_new_session_hears_that_the_agent_still_speaks(fish: WsPeer) -> None:
+    model = _model(fish)
+    model._update_agent_speaking(True)
+    stream = model.stream(conn_options=NO_RETRY)
+    stream.push_frame(_audio(20))
+    first = await fish.connected()
+    await until(lambda: "audio" in _types(first), "the audio arrives")
+    assert _types(first)[:2] == ["config", "agent_speaking"]
+
+    exceeded = {
+        "type": "error",
+        "code": 413,
+        "error_type": "max_duration_exceeded",
+        "message": "max duration",
+        "request_id": "r_1",
+        "recoverable": False,
+    }
+    await fish.send(_pack(exceeded), Close(4413))
+    second = await fish.connected(2)
+    stream.push_frame(_audio(20))
+    await until(lambda: "audio" in _types(second), "the audio arrives on the new session")
+    assert _sent(second)[1] == {"type": "agent_speaking", "speaking": True}
+
+    # once silent, a new session is told nothing
+    model._update_agent_speaking(False)
+    await until(lambda: "agent_speaking" in _types(second)[2:], "the end of the speech")
+    stream.end_input()
+    await _events(stream)
+    later = model.stream(conn_options=NO_RETRY)
+    later.push_frame(_audio(20))
+    third = await fish.connected(3)
+    await until(lambda: "audio" in _types(third), "the audio arrives on the next stream")
+    later.end_input()
+    await _events(later)
+    await model.aclose()
+    assert "agent_speaking" not in _types(third)

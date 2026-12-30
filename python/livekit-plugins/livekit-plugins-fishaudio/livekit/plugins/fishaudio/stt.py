@@ -210,7 +210,12 @@ class _Control(TypedDict):
     type: Literal["finalize", "keepalive", "audio_done"]
 
 
-_Outbound = _Config | _Configure | _ContextAdd | _Audio | _Control
+class _AgentSpeaking(TypedDict):
+    type: Literal["agent_speaking"]
+    speaking: bool
+
+
+_Outbound = _Config | _Configure | _ContextAdd | _Audio | _Control | _AgentSpeaking
 
 
 def _pack(message: _Outbound) -> bytes:
@@ -270,6 +275,14 @@ class STT(stt.STT):
         ``turn_handling={"turn_detection": "stt"}`` lets it decide when the user is done. With
         the session's own VAD or turn detector, the session commits the words heard so far and
         Fish Audio's final transcript corrects them.
+
+        With ``turn_detection="stt"``, Fish Audio also hears when the agent is speaking, so a
+        short acknowledgement such as "mm-hm" or "yeah" doesn't end the agent's reply; "wait,
+        stop" still does. This needs ``turn_detection_mode="auto"``, the default. The agent
+        counts as speaking from the moment its reply may play, while it plays, and while its
+        audio is waited for, up to 2 seconds. The session's VAD can still pause the reply when it
+        hears a longer acknowledgement; pass ``vad=None`` to the session to let the agent talk
+        on.
 
         Fish Audio detects the language from the transcript; ``stream(language=...)`` has no
         effect.
@@ -339,6 +352,8 @@ class STT(stt.STT):
         )
         # the agent's recent replies, which seed the context of each new stream
         self._agent_history: deque[_ContextItem] = deque(maxlen=_MAX_HISTORY_ITEMS)
+        # whether the agent speaks, as the session last said; each new session hears it
+        self._agent_speaking = False
         self._streams = weakref.WeakSet[SpeechStream]()
 
     @property
@@ -419,6 +434,14 @@ class STT(stt.STT):
         for stream in self._streams:
             stream._add_context(item)
 
+    def _update_agent_speaking(self, speaking: bool) -> None:
+        # a user_backchannel then stands for an acknowledgement that takes no turn
+        if speaking == self._agent_speaking:
+            return
+        self._agent_speaking = speaking
+        for stream in self._streams:
+            stream._send_agent_speaking(speaking)
+
     async def aclose(self) -> None:
         for stream in list(self._streams):
             await stream.aclose()
@@ -450,6 +473,7 @@ class SpeechStream(stt.WebSocketStream[_Inbound, bytes]):
         api_key: str,
     ) -> None:
         super().__init__(stt=stt, conn_options=conn_options, sample_rate=opts.sample_rate)
+        self._fish_stt = stt
         self._opts = opts
         self._api_key = api_key
         # this conversation so far, sent as context when a session starts
@@ -484,6 +508,9 @@ class SpeechStream(stt.WebSocketStream[_Inbound, bytes]):
         self._session_started_at = None
         self._made_progress = False
         self._ending_session = False
+        if self._fish_stt._agent_speaking:
+            # a new session assumes the agent is silent; sent from connect, it follows the config
+            self._send_agent_speaking(True)
         return stt.WebSocketTarget(
             self._opts.get_ws_url("/v1/asr/realtime"),
             headers={
@@ -583,6 +610,10 @@ class SpeechStream(stt.WebSocketStream[_Inbound, bytes]):
         if context:
             config["context"] = context
         return config
+
+    def _send_agent_speaking(self, speaking: bool) -> None:
+        # while disconnected, the next connection sends it
+        self.send_now(_pack(_AgentSpeaking(type="agent_speaking", speaking=speaking)))
 
     def _add_context(self, item: _ContextItem) -> None:
         self._history.append(item)

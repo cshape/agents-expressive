@@ -53,3 +53,8 @@ session = VoiceSession(
 
 It also works with the session's own VAD and turn detection, which commit the words heard so far;
 Fish Audio's final transcript then corrects them.
+
+With `turn_detection="stt"`, Fish Audio is also told when the agent is speaking. A short "mm-hm" or
+"yeah" from the user then doesn't end the agent's reply, while "wait, stop" does. This needs
+`STT(turn_detection_mode="auto")`, the default. The session's VAD can still pause the reply when it
+hears a longer acknowledgement; pass `vad=None` to the session to let the agent talk on.
