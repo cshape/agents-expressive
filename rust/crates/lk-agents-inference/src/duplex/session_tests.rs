@@ -276,3 +276,140 @@ async fn out_of_range_transcription_wall_times_preserve_the_turn_and_allow_the_n
         session.aclose().await;
     }
 }
+
+/// A plugin session that takes its time over appended items, and keeps the order of its calls.
+struct SlowAppend(Mutex<Vec<&'static str>>, Arc<dyn abi::DuplexInputQueue>);
+struct SlowAppendHost(Arc<SlowAppend>);
+
+impl DuplexHost for SlowAppendHost {
+    fn label(&self) -> Result<String, HostError> {
+        Ok("slow".into())
+    }
+    fn capabilities(&self) -> Result<DuplexCapabilities, HostError> {
+        Ok(DuplexCapabilities::default())
+    }
+    fn gate(&self) -> Result<Option<Arc<dyn abi::AudioGate>>, HostError> {
+        Ok(None)
+    }
+    fn session(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+        _: Option<lk_agents_abi::HostRef>,
+    ) -> BoxFuture<'_, Result<Arc<dyn abi::DuplexSession>, HostError>> {
+        Box::pin(async { Ok(self.0.clone() as Arc<dyn abi::DuplexSession>) })
+    }
+}
+
+impl abi::DuplexSession for SlowAppend {
+    fn input(&self) -> &Arc<dyn abi::DuplexInputQueue> {
+        &self.1
+    }
+    fn configure(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+        _: Option<String>,
+        _: Option<Vec<ChatItem>>,
+        _: Vec<String>,
+    ) -> BoxFuture<'_, Result<(), HostError>> {
+        applied()
+    }
+    fn update_instructions(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+        _: String,
+    ) -> BoxFuture<'_, Result<(), HostError>> {
+        applied()
+    }
+    fn append_items(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+        _: Vec<ChatItem>,
+    ) -> BoxFuture<'_, Result<(), HostError>> {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.0.lock().push("append");
+            Ok(())
+        })
+    }
+    fn update_tools(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+        _: Vec<String>,
+    ) -> BoxFuture<'_, Result<(), HostError>> {
+        applied()
+    }
+    fn generate(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+        _: Option<String>,
+        _: Option<ToolChoice>,
+    ) -> BoxFuture<'_, Result<(), HostError>> {
+        self.0.lock().push("generate");
+        applied()
+    }
+    fn next_audio(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+    ) -> BoxFuture<'_, Result<Option<DuplexAudio>, HostError>> {
+        Box::pin(std::future::pending())
+    }
+    fn next_event(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+    ) -> BoxFuture<'_, Result<Option<abi::DuplexEvent>, HostError>> {
+        Box::pin(std::future::pending())
+    }
+    fn close_plugin(
+        &self,
+        _cx: &lk_agents_abi::telemetry::Cx,
+    ) -> BoxFuture<'_, Result<(), HostError>> {
+        applied()
+    }
+    fn aclose(&self, _cx: &lk_agents_abi::telemetry::Cx) -> BoxFuture<'_, Result<(), HostError>> {
+        applied()
+    }
+}
+
+/// The framework appends a tool's result and asks for the reply to it at once: the plugin gets
+/// the result first, or its reply would not know of it.
+#[tokio::test]
+async fn a_reply_is_asked_for_after_the_items_sent_before_it_are_appended() {
+    let clock = Arc::new(VirtualClock::new());
+    let input = Arc::new(crate::duplex::DuplexInput::new(clock.clone()));
+    let plugin = Arc::new(SlowAppend(Mutex::new(Vec::new()), input));
+    let model = DuplexAdapterModel {
+        host: Arc::new(SlowAppendHost(plugin.clone())),
+        gate: None,
+        label: "slow".into(),
+        caps: crate::duplex::realtime_capabilities(DuplexCapabilities::default()),
+        audio_timeout: crate::duplex::AUDIO_TIMEOUT,
+        anchor: WallAnchor::of(&*clock),
+        clock,
+        spawner: || Ok(Arc::new(lk_agents_net::task::TokioSpawner::current())),
+    };
+    let session = model.session(lk_agents_abi::telemetry::Cx::NONE, false, None).await.unwrap();
+
+    let output = lk_agents_abi::FunctionCallOutput::new(
+        "out_1",
+        "c1",
+        "sunny",
+        false,
+        std::time::SystemTime::UNIX_EPOCH,
+    );
+    let item = Box::new(ChatItem::FunctionCallOutput(output));
+    session.send(RealtimeCommand::PushItem(lk_agents_abi::llm::realtime::PushItem {
+        item,
+        reply_required: true,
+    }));
+    session.send(reply("after_the_result"));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while plugin.0.lock().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the plugin was not asked");
+
+    assert_eq!(*plugin.0.lock(), ["append", "generate"]);
+    session.aclose().await;
+}

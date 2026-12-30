@@ -113,10 +113,11 @@ fn describe(e: &HostError) -> String {
 pub(super) struct HostSession {
     view: Arc<dyn abi::DuplexSession>,
     input: Arc<dyn abi::DuplexInputQueue>,
-    lane: mpsc::UnboundedSender<DuplexCommand>,
+    /// The configuration, its updates and the replies asked for after them, with each reply's job
+    /// span.
+    lane: mpsc::UnboundedSender<(DuplexCommand, telemetry::Cx)>,
     /// Every event, the audio and the refused replies among them; `None` once the session closed.
     events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Option<DuplexEvent>>>,
-    tx: mpsc::UnboundedSender<Option<DuplexEvent>>,
     /// Microseconds of output audio queued ahead of the session: its output lag.
     output_queued: Arc<AtomicU64>,
     lag: telemetry::DuplexOutputLag,
@@ -140,7 +141,6 @@ impl HostSession {
             input: Arc::clone(view.input()),
             lane,
             events: tokio::sync::Mutex::new(events),
-            tx: tx.clone(),
             output_queued: Arc::clone(&output_queued),
             lag: telemetry::DuplexOutputLag { model: telemetry::model_labels(&id) },
             cx: Mutex::new(None),
@@ -208,15 +208,17 @@ impl HostSession {
         let _ = tx.send(Some(DuplexEvent::OutputEnded { error }));
     }
 
-    /// The configuration and its updates, each applied once the previous one has. A session that
-    /// cannot carry its startup configuration is unusable: it reports the error and closes.
+    /// The configuration and its updates, each applied once the previous one has, and each reply
+    /// asked for once what was sent before it has: the reply to a tool's result needs the result.
+    /// A session that cannot carry its startup configuration is unusable: it reports the error
+    /// and closes.
     async fn run_lane(
         view: Arc<dyn abi::DuplexSession>,
-        mut lane: mpsc::UnboundedReceiver<DuplexCommand>,
+        mut lane: mpsc::UnboundedReceiver<(DuplexCommand, telemetry::Cx)>,
         label: String,
         tx: mpsc::UnboundedSender<Option<DuplexEvent>>,
     ) {
-        while let Some(cmd) = lane.recv().await {
+        while let Some((cmd, cx)) = lane.recv().await {
             let configure = matches!(cmd, DuplexCommand::Configure { .. });
             let applied = match cmd {
                 DuplexCommand::Configure { instructions, items, tools } => {
@@ -231,7 +233,12 @@ impl HostSession {
                 DuplexCommand::UpdateTools(names) => {
                     view.update_tools(&telemetry::Cx::NONE, names).await
                 }
-                DuplexCommand::PushAudio(_) | DuplexCommand::GenerateReply { .. } => continue,
+                DuplexCommand::GenerateReply { req_id, instructions, tool_choice } => {
+                    let view = Arc::clone(&view);
+                    Self::generate(view, req_id, instructions, tool_choice, tx.clone(), cx).await;
+                    continue;
+                }
+                DuplexCommand::PushAudio(_) => continue,
             };
             let Err(e) = applied else { continue };
             if !configure {
@@ -272,22 +279,14 @@ impl HostSession {
     pub(super) fn send(&self, cmd: DuplexCommand) {
         match cmd {
             DuplexCommand::PushAudio(frame) => self.input.push(frame),
-            DuplexCommand::GenerateReply { req_id, instructions, tool_choice } => {
-                let view = Arc::clone(&self.view);
-                self.spawn(Self::generate(
-                    view,
-                    req_id,
-                    instructions,
-                    tool_choice,
-                    self.tx.clone(),
-                    self.job_cx(),
-                ));
+            DuplexCommand::GenerateReply { .. } => {
+                let _ = self.lane.send((cmd, self.job_cx()));
             }
             DuplexCommand::UpdateInstructions(_)
             | DuplexCommand::AppendItems(_)
             | DuplexCommand::UpdateTools(_)
             | DuplexCommand::Configure { .. } => {
-                let _ = self.lane.send(cmd);
+                let _ = self.lane.send((cmd, telemetry::Cx::NONE));
             }
         }
     }
